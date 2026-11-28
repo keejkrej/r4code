@@ -114,10 +114,16 @@ pub fn settings_modal_view(state: &UiState, theme: &ResolvedTheme) -> El {
         .fill(pal.dialog_bg)
         .border(1.0, pal.border)
         .border_layout()
-        .clip_rounded(radii::XXL)
         .modal(true, |s: &mut UiState| s.dispatch(UiAction::CloseSettings))
-        .child(nav)
-        .child(content);
+        .child(
+            row()
+                .w_full()
+                .h_full()
+                .min_h(0.0)
+                .clip_rounded(radii::XXL - 1.0)
+                .child(nav)
+                .child(content),
+        );
 
     for sh in dialog_shadows(theme.mode) {
         modal = modal.box_shadow(sh);
@@ -402,7 +408,6 @@ fn settings_content_pane(state: &UiState, theme: &ResolvedTheme) -> El {
         .min_w(0.0)
         .h_full()
         .min_h(0.0)
-        .fill(pal.dialog_bg)
         .child(top_bar)
         .child(
             col()
@@ -705,24 +710,28 @@ fn color_scheme_card(
         AppearanceMode::Dark => mini_ui_wireframe(true),
         AppearanceMode::System => {
             // 50% light left half / 50% dark right half matching `t3code-settings-appearance.png`
-            row()
-                .w_full()
+            el().w_full()
                 .h(128.0)
                 .radius(radii::LG)
-                .clip_rounded(radii::LG)
                 .border(1.0, pal.border)
                 .border_layout()
                 .child(
-                    el().w_frac(0.50)
+                    row()
+                        .w_full()
                         .h_full()
-                        .clip_rounded(0.0)
-                        .child(mini_ui_wireframe_raw(false)),
-                )
-                .child(
-                    el().w_frac(0.50)
-                        .h_full()
-                        .clip_rounded(0.0)
-                        .child(mini_ui_wireframe_right_half_dark()),
+                        .clip_rounded(radii::LG - 1.0)
+                        .child(
+                            el().w_frac(0.50)
+                                .h_full()
+                                .clip_rounded(0.0)
+                                .child(mini_ui_wireframe_raw(false)),
+                        )
+                        .child(
+                            el().w_frac(0.50)
+                                .h_full()
+                                .clip_rounded(0.0)
+                                .child(mini_ui_wireframe_right_half_dark()),
+                        ),
                 )
         }
     };
@@ -772,10 +781,14 @@ fn mini_ui_wireframe(dark: bool) -> El {
     el().w_full()
         .h(128.0)
         .radius(radii::LG)
-        .clip_rounded(radii::LG)
         .border(1.0, border)
         .border_layout()
-        .child(mini_ui_wireframe_raw(dark))
+        .child(
+            el().w_full()
+                .h_full()
+                .clip_rounded(radii::LG - 1.0)
+                .child(mini_ui_wireframe_raw(dark)),
+        )
 }
 
 fn mini_ui_wireframe_raw(dark: bool) -> El {
@@ -2193,9 +2206,15 @@ fn page_providers(state: &UiState, theme: &ResolvedTheme) -> El {
         .fill(pal.surface.alpha(0.55))
         .border(1.0, pal.border)
         .border_layout()
-        .clip_rounded(12.0)
-        .child(master_col)
-        .child(detail_col);
+        .child(
+            row()
+                .w_full()
+                .h_full()
+                .min_h(0.0)
+                .clip_rounded(11.0)
+                .child(master_col)
+                .child(detail_col),
+        );
 
     col()
         .w_full()

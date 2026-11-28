@@ -175,14 +175,20 @@ pub fn command_palette_view(state: &UiState, theme: &ResolvedTheme) -> El {
         .fill(pal.command_palette_bg)
         .border(1.0, pal.border)
         .border_layout()
-        .clip_rounded(radii::XXL)
         .modal(true, |s: &mut UiState| {
             s.dispatch(UiAction::SetPalettePreviewTheme(None));
             s.dispatch(UiAction::CloseCommandPalette);
         })
-        .child(search_row)
-        .child(body)
-        .child(footer);
+        .child(
+            col()
+                .w_full()
+                .h_full()
+                .min_h(0.0)
+                .clip_rounded(radii::XXL - 1.0)
+                .child(search_row)
+                .child(body)
+                .child(footer),
+        );
 
     for sh in dialog_shadows(theme.mode) {
         panel = panel.box_shadow(sh);

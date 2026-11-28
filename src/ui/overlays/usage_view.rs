@@ -283,22 +283,27 @@ pub fn usage_modal_view(state: &UiState, theme: &ResolvedTheme) -> El {
         .fill(pal.dialog_bg)
         .border(1.0, pal.border)
         .border_layout()
-        .clip_rounded(radii::XXL)
         .modal(true, |s: &mut UiState| s.dispatch(UiAction::CloseUsage))
-        .child(header)
         .child(
             col()
                 .w_full()
-                .grow(1.0)
+                .h_full()
                 .min_h(0.0)
-                .fill(pal.dialog_bg)
+                .clip_rounded(radii::XXL - 1.0)
+                .child(header)
                 .child(
-                    body.key("usage-modal-body")
+                    col()
                         .w_full()
                         .grow(1.0)
                         .min_h(0.0)
-                        .scroll(ScrollSpec::default())
-                        .scroll_bar(&theme.kit),
+                        .child(
+                            body.key("usage-modal-body")
+                                .w_full()
+                                .grow(1.0)
+                                .min_h(0.0)
+                                .scroll(ScrollSpec::default())
+                                .scroll_bar(&theme.kit),
+                        ),
                 ),
         );
 

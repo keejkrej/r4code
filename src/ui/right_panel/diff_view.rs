@@ -601,14 +601,7 @@ fn diff_file_accordion(
 
     let lang = lang_for_path(&file.path);
 
-    let mut body_card = col()
-        .key(format!("diff-body-{}", file.path))
-        .w_full()
-        .radius(radii::LG)
-        .fill(pal.code_bg)
-        .border(1.0, pal.border)
-        .border_layout()
-        .clip_rounded(radii::LG);
+    let mut body_inner = col().w_full().clip_rounded(radii::LG - 1.0);
 
     // Inline review comments banner if composer has review references for this file.
     for att in state
@@ -617,7 +610,7 @@ fn diff_file_accordion(
         .iter()
         .filter(|a| a.path_or_detail.starts_with(&file.path))
     {
-        body_card = body_card.child(
+        body_inner = body_inner.child(
             row()
                 .key(format!("diff-inline-comment-{}", att.id))
                 .w_full()
@@ -641,7 +634,7 @@ fn diff_file_accordion(
     }
 
     for (hunk_idx, hunk) in file.hunks.iter().enumerate() {
-        body_card = body_card.child(render_hunk(
+        body_inner = body_inner.child(render_hunk(
             &file.path,
             hunk_idx,
             hunk,
@@ -652,6 +645,15 @@ fn diff_file_accordion(
             theme,
         ));
     }
+
+    let body_card = col()
+        .key(format!("diff-body-{}", file.path))
+        .w_full()
+        .radius(radii::LG)
+        .fill(pal.code_bg)
+        .border(1.0, pal.border)
+        .border_layout()
+        .child(body_inner);
 
     col()
         .key(format!("diff-card-{}", file.path))

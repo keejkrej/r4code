@@ -743,3 +743,75 @@ fn wave7b_provider_controls_settings_keybindings_skills_and_usage_roundtrip() {
         .iter()
         .all(|p| p.id != proj.id || p.deleted_at.is_some()));
 }
+
+#[test]
+fn duplicate_add_project_does_not_create_ghost_project_and_emits_error_toast() {
+    use crate::app::ToastLevel;
+    use crate::ui::state::VecCommandSink;
+
+    let temp = TempDir::new().unwrap();
+    let repo_dir = temp.path().join("r4code");
+    fs::create_dir_all(&repo_dir).unwrap();
+    let repo_path = repo_dir.to_string_lossy().into_owned();
+
+    let controller = AppController::in_memory();
+    let bridge = AppUiBridge::new(Arc::clone(&controller));
+
+    controller
+        .add_project(CreateProjectInput {
+            workspace_root: repo_path.clone(),
+            ..Default::default()
+        })
+        .expect("initial project registration");
+
+    let sink = Arc::new(VecCommandSink::new());
+    let mut state = UiState::default().with_command_sink(sink.clone());
+    bridge.hydrate_initial_state(&mut state);
+
+    assert_eq!(state.projects.len(), 1);
+    assert_eq!(state.projects[0].name, "r4code");
+    assert_eq!(state.projects[0].monogram, "R4");
+    let orig_hue = state.projects[0].color_hue;
+
+    let sub = controller.subscribe();
+
+    // Dispatching UiAction::AddProject for an already-registered path must NOT push
+    // a phantom optimistic project with a 1-char monogram ("R") or hardcoded blue hue.
+    state.dispatch(UiAction::AddProject(repo_path.clone()));
+    assert_eq!(
+        state.projects.len(),
+        1,
+        "UiAction::AddProject must not push an unvalidated optimistic project"
+    );
+    assert_eq!(state.projects[0].monogram, "R4");
+    assert_eq!(state.projects[0].color_hue, orig_hue);
+
+    let cmds = sink.take();
+    assert_eq!(cmds.len(), 1);
+    for cmd in cmds {
+        bridge.execute_command_sync(cmd);
+    }
+
+    assert_eq!(controller.projects.list().len(), 1);
+    assert_eq!(state.projects.len(), 1);
+
+    let mut saw_error_toast = false;
+    while let Ok(evt) = sub.recv_timeout(Duration::from_millis(100)) {
+        if let AppEvent::Toast {
+            level: ToastLevel::Error,
+            title,
+            detail,
+        } = evt
+        {
+            let combined = format!("{title}: {}", detail.unwrap_or_default());
+            if combined.to_ascii_lowercase().contains("already exists") {
+                saw_error_toast = true;
+                break;
+            }
+        }
+    }
+    assert!(
+        saw_error_toast,
+        "expected an error toast explaining that the project already exists"
+    );
+}

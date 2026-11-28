@@ -684,8 +684,13 @@ fn render_expanded_image_dialog(filename: &str, path: &str, theme: &ResolvedThem
                 .radius(radii::LG)
                 .fill(pal.canvas)
                 .border(1.0, pal.border)
-                .clip_rounded(radii::LG)
-                .pixels_fit(img.pixels(), SurfaceFit::Fit)
+                .border_layout()
+                .child(
+                    el().w_full()
+                        .h_full()
+                        .clip_rounded(radii::LG - 1.0)
+                        .pixels_fit(img.pixels(), SurfaceFit::Fit),
+                )
         } else {
             image_fallback_box(filename, path, theme)
         }
@@ -764,9 +769,10 @@ pub fn toast_stack_overlay(state: &UiState, theme: &ResolvedTheme) -> El {
                 text(toast.message.clone())
                     .font(theme.ty.xs)
                     .color(pal.text)
-                    .wrap()
+                    .wrap_anywhere()
                     .grow(1.0)
-                    .shrink(),
+                    .shrink()
+                    .min_w(0.0),
             );
 
         if let Some(action_label) = &toast.action_label {

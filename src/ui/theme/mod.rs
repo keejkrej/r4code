@@ -93,6 +93,53 @@ mod tests {
                     preset,
                     mode
                 );
+                // Ensure ButtonVariant::Contrast tokens map to accent/accent_fg with readable
+                // contrast across rest, hover, and pressed states.
+                assert_eq!(resolved.kit.c.bg_contrast, resolved.palette.accent);
+                assert_eq!(resolved.kit.c.text_contrast, resolved.palette.accent_fg);
+                assert_eq!(resolved.kit.c.icon_contrast, resolved.palette.accent_fg);
+                let composite_over = |top: rune::Color, bottom: rune::Color| -> rune::Color {
+                    let a = top.a + bottom.a * (1.0 - top.a);
+                    if a <= 0.0 {
+                        return rune::Color::TRANSPARENT;
+                    }
+                    let (enc, dec): (fn(f32) -> f32, fn(f32) -> f32) =
+                        if rune::theme::blends_srgb() {
+                            (rune::theme::srgb_encode, rune::theme::srgb_decode)
+                        } else {
+                            (|c| c, |c| c)
+                        };
+                    let mix = |t: f32, b: f32| {
+                        dec((enc(t) * top.a + enc(b) * bottom.a * (1.0 - top.a)) / a)
+                    };
+                    rune::Color {
+                        r: mix(top.r, bottom.r),
+                        g: mix(top.g, bottom.g),
+                        b: mix(top.b, bottom.b),
+                        a,
+                    }
+                };
+                let bg = resolved.kit.c.bg_contrast;
+                let fg = resolved.kit.c.text_contrast;
+                let hover_bg =
+                    composite_over(resolved.kit.on(resolved.kit.c.contrast_hover, bg), bg);
+                let pressed_bg =
+                    composite_over(resolved.kit.on(resolved.kit.c.contrast_pressed, bg), bg);
+                for (state_name, surface) in [
+                    ("rest", bg),
+                    ("hover", hover_bg),
+                    ("pressed", pressed_bg),
+                ] {
+                    let l1 = surface.luminance();
+                    let l2 = fg.luminance();
+                    let contrast_ratio = (l1.max(l2) + 0.05) / (l1.min(l2) + 0.05);
+                    assert!(
+                        contrast_ratio >= 4.5,
+                        "unreadable contrast button {state_name} ratio {contrast_ratio:.2} for {:?} {:?}",
+                        preset,
+                        mode
+                    );
+                }
             }
         }
 
