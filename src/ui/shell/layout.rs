@@ -4,7 +4,7 @@
 //! - Floating `Thread Details` card pinned top-right (`top: 64px, right: 12px, w: 280px`) over the canvas when `thread_details_open && !right_panel_open`.
 //! - Full-height (`y: 0..vh`) resizable Right Panel (`540px` default, or full workspace width when maximized) mounted beside the entire `[Header + Chat + Terminal]` column so its `52px` tab strip aligns flush with the top header while Terminal spans ONLY under the chat column.
 
-use rune::{Color, Cursor, Cx, Drag, El, Phase, Tx, col, el, row};
+use rune::{Anim, Color, Cursor, Curve, Cx, Drag, Easing, El, Phase, Spring, Tx, col, el, row};
 
 use crate::ui::state::{UiAction, UiState};
 use crate::ui::theme::{ResolvedTheme, layout};
@@ -167,8 +167,11 @@ pub fn shell_view(
         }
     }
 
-    // Attach global keyboard shortcut preview handler across the workspace.
-    let base = shell_row.on_key_preview(shortcuts::handle_global_key);
+    // Attach global keyboard shortcut preview handler and basic-only motion defaults across the workspace:
+    // instant layout/presence/state transitions with crisp 80ms ease-out hover highlights.
+    let base = shell_row
+        .on_key_preview(shortcuts::handle_global_key)
+        .hover_motion_within(Anim::INSTANT, Curve::tween(0.08, Easing::EASE_OUT));
 
     // Mount floating toasts (single canonical toast host) and modal/popover overlays on top.
     let mut overlay_layers: Vec<El> = Vec::with_capacity(2);
@@ -178,6 +181,8 @@ pub fn shell_view(
     overlay_layers.push(slots.overlays);
 
     rune_kit::root(base, overlay_layers)
+        .motion(Spring::NONE)
+        .instant_changes()
 }
 
 fn build_chat_column(

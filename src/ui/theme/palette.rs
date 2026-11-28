@@ -3,7 +3,7 @@
 //! matching `docs/parity-spec.md` §1 pixel-for-pixel.
 
 use rune::color::srgb_decode;
-use rune::{Color, Theme};
+use rune::{Anim, Color, Curve, Easing, Spring, Theme};
 use rune_kit::{Kit, PaletteFocus, PaletteSeed, StateColors};
 use serde::{Deserialize, Serialize};
 
@@ -1539,5 +1539,14 @@ pub fn build_kit(pal: &UiPalette, mode: ThemeMode, ty_cfg: TypographyConfig) -> 
     k.radius.xl = radii::XL;
 
     k.ty = build_kit_type(ty_cfg);
+
+    // Reduce kit animations to basic, non-bouncy micro-interactions.
+    k.motion.control = Spring::new(0.10, 0.0);
+    k.motion.overlay = Spring::NONE;
+    k.motion.disclosure = Spring::NONE;
+    k.motion = k
+        .motion
+        .hover_motion(Anim::INSTANT, Curve::tween(0.08, Easing::EASE_OUT))
+        .press_motion(Anim::INSTANT, Curve::tween(0.08, Easing::EASE_OUT));
     k
 }

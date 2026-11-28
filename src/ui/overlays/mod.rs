@@ -10,6 +10,7 @@ pub mod usage_view;
 use rune::{Cx, El, el};
 
 use crate::ui::sidebar::context_menu::{has_open_sidebar_popover, sidebar_popover_overlay};
+use crate::ui::sidebar::project_menu::project_filter_popover_overlay;
 use crate::ui::state::UiState;
 use crate::ui::theme::ResolvedTheme;
 
@@ -17,11 +18,13 @@ use crate::ui::theme::ResolvedTheme;
 /// Toast notifications are hosted exclusively by `src/ui/shell/toasts.rs`.
 pub fn overlays_view(state: &UiState, theme: &ResolvedTheme, _cx: &mut Cx<UiState>) -> El {
     let sidebar_pop = sidebar_popover_overlay(state, theme);
+    let project_pop = project_filter_popover_overlay(state, theme);
     let any_modal = state.settings_open
         || state.usage_open
         || state.command_palette.open
         || state.active_dialog.is_some()
         || sidebar_pop.is_some()
+        || project_pop.is_some()
         || has_open_sidebar_popover();
 
     if !any_modal {
@@ -35,6 +38,9 @@ pub fn overlays_view(state: &UiState, theme: &ResolvedTheme, _cx: &mut Cx<UiStat
         .h_full();
 
     if let Some(pop) = sidebar_pop {
+        root = root.child(pop);
+    }
+    if let Some(pop) = project_pop {
         root = root.child(pop);
     }
     // Mount bottom-to-top to match `shell/shortcuts.rs` layered Escape precedence

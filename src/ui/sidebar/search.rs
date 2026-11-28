@@ -1,17 +1,24 @@
-//! Borderless sidebar Search row with Inbox/Folders toggle and New Thread compose action,
-//! matching real T3 Code 1:1 (no separate "All projects" dropdown bar).
+//! Borderless sidebar Search row with Project Filter & Add Project dropdown trigger
+//! and New Thread compose action, matching real T3 Code 1:1.
 
-use rune::{Color, Cursor, El, KeyEvent, Tx, icon, row, text_input};
+use rune::{Color, Cursor, El, KeyEvent, Tx, icon, row, text, text_input};
 
-use crate::ui::state::{SidebarMode, UiAction, UiState, WorkspaceEnvMode};
-use crate::ui::theme::{ResolvedTheme, icons, radii};
+use crate::ui::state::{NO_PROJECT_FILTER_ID, UiAction, UiState, WorkspaceEnvMode};
+use crate::ui::theme::{ResolvedTheme, icons, project_monogram_colors, radii};
 
-/// Borderless `Q Search` row + Folder mode toggle + New Thread compose icon.
+use super::context_menu::close_all_sidebar_popovers;
+
+/// Borderless `Q Search` row + Project Filter/Add popover button + New Thread compose icon.
 pub fn search_and_filter_bar(state: &UiState, theme: &ResolvedTheme) -> El {
     let pal = &theme.palette;
     let has_query = !state.sidebar_search.text.is_empty();
-    let has_projects = !state.projects.is_empty();
-    let folders_mode = state.settings.sidebar_mode == SidebarMode::ProjectFolders;
+    let project_menu_open = state.sidebar_project_menu_open;
+    let active_filter = state.sidebar_project_filter.as_deref();
+    let filtered_project = active_filter
+        .filter(|id| *id != NO_PROJECT_FILTER_ID)
+        .and_then(|pid| state.projects.iter().find(|p| p.id == pid));
+    let filter_no_project = active_filter == Some(NO_PROJECT_FILTER_ID);
+    let filter_active = filtered_project.is_some() || filter_no_project;
 
     let search_input = text_input(&state.sidebar_search, theme.ty.sm)
         .key("sidebar-search-input")
@@ -60,7 +67,77 @@ pub fn search_and_filter_bar(state: &UiState, theme: &ResolvedTheme) -> El {
         );
     }
 
-    let mut top_row = row()
+    let filter_label = if let Some(proj) = filtered_project {
+        format!("Filter by project: {}", proj.name)
+    } else if filter_no_project {
+        "Filter by project: No project".to_string()
+    } else {
+        "Filter by project or add project".to_string()
+    };
+
+    let filter_btn_content = if let Some(proj) = filtered_project {
+        let (mono_bg, mono_fg) = project_monogram_colors(proj.color_hue, theme.mode);
+        row()
+            .size(18.0, 18.0)
+            .center()
+            .radius(radii::SM)
+            .fill(mono_bg)
+            .child(text(proj.monogram.clone()).font(theme.ty.t4xs).color(mono_fg))
+    } else if filter_no_project {
+        icon(&icons::MESSAGE_SQUARE_DASHED, 15.0).color(pal.sidebar_foreground)
+    } else {
+        icon(&icons::FOLDER, 15.0).color(if project_menu_open {
+            pal.sidebar_foreground
+        } else {
+            pal.icon_muted
+        })
+    };
+
+    let project_filter_btn = row()
+        .key("sidebar-project-filter-btn")
+        .role("button")
+        .label(filter_label)
+        .size(28.0, 28.0)
+        .center()
+        .radius(radii::MD)
+        .fill(if project_menu_open || filter_active {
+            pal.sidebar_row_active
+        } else {
+            Color::TRANSPARENT
+        })
+        .hover_fill(pal.sidebar_row_hover)
+        .cursor(Cursor::Pointer)
+        .on_press(|s: &mut UiState| {
+            close_all_sidebar_popovers();
+            s.dispatch(UiAction::ToggleProjectFilterMenu);
+        })
+        .child(filter_btn_content);
+
+    // New thread compose icon button
+    let project_for_new = state.sidebar_project_filter.clone();
+    let new_thread_btn = row()
+        .key("sidebar-new-thread-btn")
+        .role("button")
+        .label("New thread")
+        .size(28.0, 28.0)
+        .center()
+        .radius(radii::MD)
+        .hover_fill(pal.sidebar_row_hover)
+        .cursor(Cursor::Pointer)
+        .on_press(move |s: &mut UiState| {
+            let pid = match project_for_new.as_deref() {
+                Some(NO_PROJECT_FILTER_ID) => None,
+                Some(id) => Some(id.to_string()),
+                None => s.active_project().map(|p| p.id.clone()),
+            };
+            s.dispatch(UiAction::CreateNewThread {
+                project_id: pid,
+                env_mode: WorkspaceEnvMode::Local,
+            });
+        })
+        .child(icon(&icons::SQUARE_PEN, 15.0).color(pal.icon_muted));
+
+    row()
         .key("sidebar-search-row")
         .w_full()
         .px(10.0)
@@ -68,67 +145,7 @@ pub fn search_and_filter_bar(state: &UiState, theme: &ResolvedTheme) -> El {
         .pb(6.0)
         .gap(4.0)
         .center_y()
-        .child(search_box);
-
-    // Folder/Inbox mode toggle button (shown when projects exist, matching t3code-empty-welcome vs active)
-    if has_projects {
-        top_row = top_row.child(
-            row()
-                .key("sidebar-mode-toggle-btn")
-                .role("button")
-                .label(if folders_mode {
-                    "Switch to activity list"
-                } else {
-                    "Group by project folders"
-                })
-                .size(28.0, 28.0)
-                .center()
-                .radius(radii::MD)
-                .fill(if folders_mode {
-                    pal.sidebar_row_active
-                } else {
-                    Color::TRANSPARENT
-                })
-                .hover_fill(pal.sidebar_row_hover)
-                .cursor(Cursor::Pointer)
-                .on_press(|s: &mut UiState| {
-                    let next = match s.settings.sidebar_mode {
-                        SidebarMode::Inbox => SidebarMode::ProjectFolders,
-                        SidebarMode::ProjectFolders => SidebarMode::Inbox,
-                    };
-                    s.dispatch(UiAction::SetSidebarMode(next));
-                })
-                .child(icon(&icons::FOLDER, 15.0).color(if folders_mode {
-                    pal.sidebar_foreground
-                } else {
-                    pal.icon_muted
-                })),
-        );
-    }
-
-    // New thread compose icon button
-    let project_for_new = state.sidebar_project_filter.clone();
-    top_row = top_row.child(
-        row()
-            .key("sidebar-new-thread-btn")
-            .role("button")
-            .label("New thread")
-            .size(28.0, 28.0)
-            .center()
-            .radius(radii::MD)
-            .hover_fill(pal.sidebar_row_hover)
-            .cursor(Cursor::Pointer)
-            .on_press(move |s: &mut UiState| {
-                let pid = project_for_new
-                    .clone()
-                    .or_else(|| s.active_project().map(|p| p.id.clone()));
-                s.dispatch(UiAction::CreateNewThread {
-                    project_id: pid,
-                    env_mode: WorkspaceEnvMode::Local,
-                });
-            })
-            .child(icon(&icons::SQUARE_PEN, 15.0).color(pal.icon_muted)),
-    );
-
-    top_row
+        .child(search_box)
+        .child(project_filter_btn)
+        .child(new_thread_btn)
 }

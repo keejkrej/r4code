@@ -4,6 +4,7 @@
 
 pub mod context_menu;
 pub mod footer;
+pub mod project_menu;
 pub mod search;
 pub mod thread_list;
 pub mod thread_row;
@@ -162,5 +163,138 @@ mod tests {
             );
         }
         assert_eq!(snooze_preset_rfc3339("snooze-indef"), "indefinite");
+    }
+
+    #[test]
+    fn project_filter_menu_searches_filters_and_opens_add_project() {
+        use super::project_menu::matching_projects;
+        use crate::ui::state::{DialogVm, NO_PROJECT_FILTER_ID, UiAction};
+
+        let mut state = state_for_scene("active-chat-dark").unwrap();
+        let first_proj_id = state.projects[0].id.clone();
+        let total_threads = state.filtered_threads().len();
+        assert!(total_threads > 0);
+
+        // Toggle menu open and search by project name
+        state.dispatch(UiAction::ToggleProjectFilterMenu);
+        assert!(state.sidebar_project_menu_open);
+        let hits = matching_projects(&state, &state.projects[0].name);
+        assert!(hits.iter().any(|p| p.id == first_proj_id));
+
+        // Selecting a project filters threads and closes the menu
+        state.dispatch(UiAction::SetProjectFilter(Some(first_proj_id.clone())));
+        assert!(!state.sidebar_project_menu_open);
+        assert!(state.sidebar_project_menu_search.text.is_empty());
+        assert!(
+            state
+                .filtered_threads()
+                .iter()
+                .all(|t| t.project_id.as_deref() == Some(first_proj_id.as_str()))
+        );
+
+        // Selecting "No project" shows only unattached threads
+        state.dispatch(UiAction::SetProjectFilter(Some(
+            NO_PROJECT_FILTER_ID.to_string(),
+        )));
+        assert!(
+            state
+                .filtered_threads()
+                .iter()
+                .all(|t| t.project_id.is_none())
+        );
+
+        // Selecting "All projects" restores all threads
+        state.dispatch(UiAction::SetProjectFilter(None));
+        assert_eq!(state.filtered_threads().len(), total_threads);
+
+        // Opening AddProject dialog closes the project menu
+        state.dispatch(UiAction::ToggleProjectFilterMenu);
+        assert!(state.sidebar_project_menu_open);
+        state.dispatch(UiAction::OpenDialog(DialogVm::AddProject {
+            path_input: String::new(),
+            error: None,
+        }));
+        assert!(!state.sidebar_project_menu_open);
+        assert!(matches!(state.active_dialog, Some(DialogVm::AddProject { .. })));
+    }
+
+    #[test]
+    fn project_filter_popover_renders_and_filters_project_folders_headlessly() {
+        use rune::{App, Env, Key, KeyEvent, Mods};
+
+        use crate::ui::build_app_spec;
+        use crate::ui::state::{DialogVm, SidebarMode, UiState, apply_scene};
+        use crate::ui::theme::layout;
+
+        let click = |rt: &mut rune::Runtime<UiState>, key: &str| {
+            let (x, y) = rt
+                .find(key)
+                .unwrap_or_else(|| panic!("expected element '{key}' to be laid out"));
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            rt.frame(0.016);
+        };
+
+        let mut rt = App::new(build_app_spec()).headless_runtime(
+            (layout::WINDOW_DEFAULT_W, layout::WINDOW_DEFAULT_H),
+            Env::new(true, 2.0),
+        );
+        assert!(apply_scene(&mut rt.state, "sidebar-folders"));
+        rt.frame(0.0);
+
+        // Clicking the folder button opens the project filter popover
+        assert!(rt.presented("sidebar-project-filter-btn").is_some());
+        click(&mut rt, "sidebar-project-filter-btn");
+
+        assert!(rt.state.sidebar_project_menu_open);
+        assert!(rt.presented("sidebar-project-menu").is_some());
+        assert!(rt.presented("sidebar-project-menu-search").is_some());
+        assert!(rt.presented("sidebar-project-menu-add").is_some());
+        assert!(rt.presented("sidebar-project-menu-all").is_some());
+        assert!(rt.presented("sidebar-project-menu-none").is_some());
+
+        // Clicking the first project filters threads & hides other project folders in ProjectFolders mode
+        let first_id = rt.state.projects[0].id.clone();
+        let second_id = rt.state.projects[1].id.clone();
+        assert_eq!(rt.state.settings.sidebar_mode, SidebarMode::ProjectFolders);
+        click(&mut rt, &format!("sidebar-project-menu-item-{first_id}"));
+
+        assert!(!rt.state.sidebar_project_menu_open);
+        assert_eq!(
+            rt.state.sidebar_project_filter.as_deref(),
+            Some(first_id.as_str())
+        );
+        assert!(rt.presented("sidebar-project-menu").is_none());
+        assert!(rt.presented(&format!("sidebar-folder-{first_id}")).is_some());
+        assert!(rt.presented(&format!("sidebar-folder-{second_id}")).is_none());
+
+        // Re-opening and clicking "Add project" opens the AddProject dialog
+        click(&mut rt, "sidebar-project-filter-btn");
+        assert!(rt.presented("sidebar-project-menu").is_some());
+        click(&mut rt, "sidebar-project-menu-add");
+        assert!(!rt.state.sidebar_project_menu_open);
+        assert!(matches!(
+            rt.state.active_dialog,
+            Some(DialogVm::AddProject { .. })
+        ));
+        assert!(rt.presented("dialog-add-project").is_some());
+
+        // Escape closes dialog; then opening popover + Escape closes popover
+        rt.key(KeyEvent {
+            key: Key::Escape,
+            mods: Mods::default(),
+        });
+        rt.frame(0.016);
+        assert!(rt.state.active_dialog.is_none());
+
+        click(&mut rt, "sidebar-project-filter-btn");
+        assert!(rt.presented("sidebar-project-menu").is_some());
+        rt.key(KeyEvent {
+            key: Key::Escape,
+            mods: Mods::default(),
+        });
+        rt.frame(0.016);
+        assert!(!rt.state.sidebar_project_menu_open);
+        assert!(rt.presented("sidebar-project-menu").is_none());
     }
 }

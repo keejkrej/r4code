@@ -73,6 +73,9 @@ pub fn match_global_shortcut(ev: &KeyEvent, state: &UiState) -> Option<UiAction>
         if state.usage_open {
             return Some(UiAction::CloseUsage);
         }
+        if state.sidebar_project_menu_open {
+            return Some(UiAction::CloseProjectFilterMenu);
+        }
         if state.composer.model_picker_open {
             return Some(UiAction::ToggleModelPicker);
         }
