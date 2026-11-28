@@ -222,8 +222,8 @@ pub fn welcome_onboarding(state: &UiState, theme: &ResolvedTheme) -> El {
                     row()
                         .gap(10.0)
                         .center_y()
-                        .child(icon(&icons::T3_WORDMARK, 20.0).color(p.text))
-                        .child(text("Welcome to r4code").font(ty.h2).color(p.text)),
+                        .child(icon(&icons::R4_MARK, 24.0).color(p.text))
+                        .child(text("Welcome to R4 Code").font(ty.h2).color(p.text)),
                 )
                 .child(
                     text("Detected local coding providers and workspace setup:")

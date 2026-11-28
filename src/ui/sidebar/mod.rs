@@ -38,8 +38,7 @@ pub fn sidebar_view(state: &UiState, theme: &ResolvedTheme, _cx: &mut rune::Cx<U
         .child(bottom)
 }
 
-/// Top `52 px` cosmic indigo-violet nebula brand bar matching real T3 Code in both dark and
-/// light themes: collapse toggle + crisp white `T3 Code` wordmark (no back/forward arrows).
+/// Top `52 px` nebula brand bar: collapse toggle and the R4 Code wordmark.
 fn sidebar_top_bar(theme: &ResolvedTheme) -> El {
     let pal = &theme.palette;
 
@@ -57,11 +56,12 @@ fn sidebar_top_bar(theme: &ResolvedTheme) -> El {
 
     let brand = row()
         .key("sidebar-brand")
+        .label("R4 Code")
         .gap(5.0)
         .center_y()
         .pl(2.0)
         .cursor(Cursor::Default)
-        .child(icon(&icons::T3_WORDMARK, 16.0).color(pal.sidebar_brand_fg))
+        .child(icon(&icons::R4_MARK, 24.0).color(pal.sidebar_brand_fg))
         .child(
             text("Code")
                 .font(theme.ty.sm_medium)
