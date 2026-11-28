@@ -210,7 +210,7 @@ mod tests {
             "shield-check",
             "settings",
             "search",
-            "t3-wordmark",
+            "r4-mark",
             "shield-alert",
             "shield-question",
             "sun",
@@ -268,7 +268,7 @@ mod tests {
             let ic = icons::provider_icon(id);
             assert!(ic.view_box().is_some(), "invalid viewBox for {id}");
         }
-        assert!(icons::T3_WORDMARK.view_box().is_some());
+        assert!(icons::R4_MARK.view_box().is_some());
         assert!(icons::RUST_FILE.view_box().is_some());
         assert!(icons::TS_FILE.view_box().is_some());
         assert!(icons::TOML_FILE.view_box().is_some());

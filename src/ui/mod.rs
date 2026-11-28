@@ -111,7 +111,7 @@ pub fn build_app_spec() -> AppSpec<UiState> {
         min_size: Some((layout::WINDOW_MIN_W, layout::WINDOW_MIN_H)),
         on_key: Some(shell::handle_global_key),
         ..AppSpec::new(
-            "r4code",
+            "R4 Code",
             (layout::WINDOW_DEFAULT_W, layout::WINDOW_DEFAULT_H),
             UiState::default,
             root_view,
