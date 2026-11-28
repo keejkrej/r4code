@@ -239,6 +239,7 @@ impl Orchestrator {
             });
         }
 
+        let thread_id_for_pub = input.thread_id.clone();
         let committed = self
             .store
             .commit(CommitInput {
@@ -251,6 +252,14 @@ impl Orchestrator {
                 command_id: input.command_id,
             })
             .map_err(|err| Error::with_detail(err.kind, format!("commit provider event: {err}")))?;
+
+        if committed.committed {
+            self.publish_committed(
+                &thread_id_for_pub,
+                committed.sequence,
+                &committed.stored_events,
+            );
+        }
 
         Ok(IngestResult {
             sequence: committed.sequence,

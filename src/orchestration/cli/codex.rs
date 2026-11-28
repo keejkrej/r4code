@@ -768,134 +768,389 @@ impl Adapter for CodexAdapter {
         Ok(())
     }
 
-    fn models(&self, ctx: &ExecutionContext, cwd: &str) -> Result<Vec<Model>, Error> {
+    fn models(&self, _ctx: &ExecutionContext, cwd: &str) -> Result<Vec<Model>, Error> {
         let binary = if self.binary.is_empty() {
             "codex".to_string()
         } else {
             self.binary.clone()
         };
-        let mut args = vec!["app-server".to_string()];
-        args.extend(self.args.clone());
-        let client = RpcClient::start(RpcClientOptions {
-            binary,
-            args,
-            dir: cwd.to_string(),
-            env: vec!["CODEX_INTERNAL_ORIGINATOR_OVERRIDE=T3 Code".to_string()],
-            ..Default::default()
-        })?;
-        let res = (|| -> Result<Vec<Model>, Error> {
-            let _ = client.call::<Value>(
-                ctx,
-                "initialize",
-                json!({
-                    "clientInfo": {
-                        "name": "T3 Code",
-                        "title": "T3 Code",
-                        "version": "0.1.7",
-                    },
-                    "capabilities": {
-                        "experimentalApi": true,
+        let probe = probe_codex_live(&binary, &self.args, cwd, Duration::from_secs(15))?;
+        Ok(probe.models)
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct CodexLiveRateLimitWindow {
+    pub label: String,
+    pub used_percent: f32,
+    pub resets_at_epoch_secs: Option<i64>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct CodexLiveProbe {
+    pub models: Vec<Model>,
+    pub authenticated: Option<bool>,
+    pub auth_method: Option<String>,
+    pub auth_label: Option<String>,
+    pub rate_limits: Vec<CodexLiveRateLimitWindow>,
+}
+
+fn codex_plan_label(plan_type: Option<&str>) -> Option<&'static str> {
+    match plan_type? {
+        "free" => Some("ChatGPT Free Subscription"),
+        "go" => Some("ChatGPT Go Subscription"),
+        "plus" => Some("ChatGPT Plus Subscription"),
+        "pro" => Some("ChatGPT Pro 200 Subscription"),
+        "prolite" => Some("ChatGPT Pro 100 Subscription"),
+        "promax" => Some("ChatGPT Pro 500 Subscription"),
+        "self_serve_business_prolite" => Some("ChatGPT Business Premium Subscription"),
+        "team" | "self_serve_business_usage_based" | "business" => {
+            Some("ChatGPT Business Subscription")
+        }
+        "ent26" | "enterprise_cbp_automation" | "enterprise_cbp_usage_based" | "enterprise" => {
+            Some("ChatGPT Enterprise Subscription")
+        }
+        "edu" | "edu_plus" | "edu_pro" => Some("ChatGPT Edu Subscription"),
+        "unknown" => Some("ChatGPT Subscription"),
+        _ => None,
+    }
+}
+
+/// Live `codex app-server` JSON-RPC probe: queries `initialize`, `account/read`,
+/// `account/rateLimits/read`, and `model/list` in a single bounded session.
+pub fn probe_codex_live(
+    binary: &str,
+    extra_args: &[String],
+    cwd: &str,
+    timeout: Duration,
+) -> Result<CodexLiveProbe, Error> {
+    let mut args = vec!["app-server".to_string()];
+    args.extend(extra_args.iter().cloned());
+    let client = RpcClient::start(RpcClientOptions {
+        binary: binary.to_string(),
+        args,
+        dir: cwd.to_string(),
+        env: vec!["CODEX_INTERNAL_ORIGINATOR_OVERRIDE=T3 Code".to_string()],
+        ..Default::default()
+    })?;
+    let ctx = ExecutionContext::new();
+    let res = (|| -> Result<CodexLiveProbe, Error> {
+        let _ = client.call_timeout::<Value>(
+            &ctx,
+            "initialize",
+            json!({
+                "clientInfo": {
+                    "name": "T3 Code",
+                    "title": "T3 Code",
+                    "version": "0.1.7",
+                },
+                "capabilities": {
+                    "experimentalApi": true,
+                }
+            }),
+            timeout,
+        )?;
+        client.notify("initialized", None)?;
+
+        let mut probe = CodexLiveProbe::default();
+
+        // 1. Account auth probe (best-effort; never log or expose tokens/emails).
+        #[derive(Deserialize, Default)]
+        struct AccountReadResponse {
+            #[serde(rename = "requiresOpenaiAuth", default)]
+            requires_openai_auth: bool,
+            #[serde(default)]
+            account: Option<CodexAccountObj>,
+        }
+        #[derive(Deserialize, Default)]
+        struct CodexAccountObj {
+            #[serde(rename = "type", default)]
+            account_type: String,
+            #[serde(rename = "planType", default)]
+            plan_type: Option<String>,
+        }
+        let mut account_plan_type: Option<String> = None;
+        if let Ok(acct_resp) = client.call_timeout::<AccountReadResponse>(
+            &ctx,
+            "account/read",
+            json!({}),
+            Duration::from_secs(5),
+        ) {
+            match acct_resp.account {
+                Some(acct) => {
+                    probe.authenticated = Some(true);
+                    match acct.account_type.as_str() {
+                        "apiKey" => {
+                            probe.auth_method = Some("api-key".to_string());
+                            probe.auth_label = Some("OpenAI API Key".to_string());
+                        }
+                        "amazonBedrock" => {
+                            probe.auth_method = Some("bedrock".to_string());
+                            probe.auth_label = Some("Amazon Bedrock".to_string());
+                        }
+                        "chatgpt" => {
+                            probe.auth_method = Some("oauth".to_string());
+                            account_plan_type = acct.plan_type.clone();
+                            probe.auth_label = codex_plan_label(acct.plan_type.as_deref())
+                                .map(str::to_string)
+                                .or_else(|| Some("ChatGPT Subscription".to_string()));
+                        }
+                        other if !other.is_empty() => {
+                            probe.auth_method = Some(other.to_string());
+                            probe.auth_label = Some("Codex CLI".to_string());
+                        }
+                        _ => {}
                     }
-                }),
-            )?;
-            client.notify("initialized", None)?;
-            let mut models = Vec::new();
-            let mut cursor = String::new();
-            loop {
-                let mut params = serde_json::Map::new();
-                if !cursor.is_empty() {
-                    params.insert("cursor".to_string(), Value::String(cursor.clone()));
                 }
-                #[derive(Deserialize, Default)]
-                struct ModelListResponse {
-                    #[serde(default)]
-                    data: Vec<CodexNativeModel>,
-                    #[serde(rename = "nextCursor", default)]
-                    next_cursor: Option<String>,
+                None if acct_resp.requires_openai_auth => {
+                    probe.authenticated = Some(false);
                 }
-                #[derive(Deserialize, Default)]
-                struct CodexNativeModel {
-                    #[serde(default)]
-                    model: String,
-                    #[serde(rename = "displayName", default)]
-                    display_name: String,
-                    #[serde(rename = "defaultReasoningEffort", default)]
-                    default_reasoning_effort: String,
-                    #[serde(rename = "supportedReasoningEfforts", default)]
-                    supported_reasoning_efforts: Vec<EffortItem>,
-                    #[serde(rename = "serviceTiers", default)]
-                    service_tiers: Vec<TierItem>,
-                    #[serde(rename = "additionalSpeedTiers", default)]
-                    additional_speed_tiers: Vec<String>,
+                None => {}
+            }
+        }
+
+        // 2. Live rate limits (best-effort).
+        #[derive(Deserialize, Default)]
+        struct RateLimitWindowRaw {
+            #[serde(rename = "usedPercent", default)]
+            used_percent: Option<f64>,
+            #[serde(rename = "resetsAt", default)]
+            resets_at: Option<i64>,
+            #[serde(rename = "windowDurationMins", default)]
+            window_duration_mins: Option<i64>,
+        }
+        #[derive(Deserialize, Default)]
+        struct IndividualLimitRaw {
+            #[serde(rename = "remainingPercent", default)]
+            remaining_percent: Option<f64>,
+            #[serde(rename = "resetsAt", default)]
+            resets_at: Option<i64>,
+        }
+        #[derive(Deserialize, Default)]
+        struct RateLimitSnapshotRaw {
+            #[serde(rename = "limitId", default)]
+            limit_id: Option<String>,
+            #[serde(rename = "planType", default)]
+            plan_type: Option<String>,
+            #[serde(default)]
+            primary: Option<RateLimitWindowRaw>,
+            #[serde(default)]
+            secondary: Option<RateLimitWindowRaw>,
+            #[serde(rename = "individualLimit", default)]
+            individual_limit: Option<IndividualLimitRaw>,
+        }
+        #[derive(Deserialize, Default)]
+        struct RateLimitsReadResponse {
+            #[serde(rename = "rateLimits", default)]
+            rate_limits: Option<RateLimitSnapshotRaw>,
+            #[serde(rename = "rateLimitsByLimitId", default)]
+            rate_limits_by_limit_id: HashMap<String, RateLimitSnapshotRaw>,
+        }
+        if let Ok(rl_resp) = client.call_timeout::<RateLimitsReadResponse>(
+            &ctx,
+            "account/rateLimits/read",
+            json!({}),
+            Duration::from_secs(5),
+        ) {
+            let main_snap = rl_resp
+                .rate_limits_by_limit_id
+                .get("codex")
+                .or(rl_resp.rate_limits.as_ref());
+            if let Some(snap) = main_snap {
+                if let Some(plan) = snap.plan_type.as_deref() {
+                    if plan != "unknown" {
+                        if let Some(label) = codex_plan_label(Some(plan)) {
+                            if probe.auth_method.as_deref() == Some("oauth") {
+                                probe.auth_label = Some(label.to_string());
+                            }
+                        }
+                    }
                 }
-                #[derive(Deserialize, Default)]
-                struct EffortItem {
-                    #[serde(rename = "reasoningEffort", default)]
-                    reasoning_effort: String,
-                }
-                #[derive(Deserialize, Default)]
-                struct TierItem {
-                    #[serde(default)]
-                    id: String,
-                }
-                let response: ModelListResponse =
-                    client.call(ctx, "model/list", Value::Object(params))?;
-                for native in response.data {
-                    let label = if native.display_name.is_empty() {
-                        native.model.clone()
+                let is_monthly = matches!(
+                    snap.plan_type.as_deref().or(account_plan_type.as_deref()),
+                    Some("free" | "go")
+                );
+                let label_for_mins = |mins: i64| -> &'static str {
+                    if mins >= 30 * 24 * 60 {
+                        "Monthly"
+                    } else if mins >= 7 * 24 * 60 {
+                        "Weekly"
                     } else {
-                        native.display_name
-                    };
-                    let mut options = Vec::new();
-                    let efforts: Vec<String> = native
-                        .supported_reasoning_efforts
-                        .into_iter()
-                        .map(|e| e.reasoning_effort)
-                        .collect();
-                    if !efforts.is_empty() {
-                        let default_effort = if native.default_reasoning_effort.is_empty() {
-                            efforts[0].clone()
-                        } else {
-                            native.default_reasoning_effort
-                        };
-                        options.push(ModelOption {
-                            id: "reasoningEffort".to_string(),
-                            label: "Reasoning".to_string(),
-                            option_type: "select".to_string(),
-                            values: efforts,
-                            default: Some(Value::String(default_effort)),
-                        });
+                        "Session"
                     }
-                    let mut tiers: Vec<String> =
-                        native.service_tiers.into_iter().map(|t| t.id).collect();
-                    tiers.extend(native.additional_speed_tiers);
-                    if !tiers.is_empty() {
-                        let mut values = vec!["standard".to_string()];
-                        values.extend(tiers);
-                        options.push(ModelOption {
-                            id: "serviceTier".to_string(),
-                            label: "Service Tier".to_string(),
-                            option_type: "select".to_string(),
-                            values,
-                            default: Some(Value::String("standard".to_string())),
-                        });
+                };
+                if snap.limit_id.as_deref().is_none_or(|id| id == "codex") {
+                    for (window_opt, fallback_mins) in [
+                        (&snap.primary, if is_monthly { 30 * 24 * 60 } else { 5 * 60 }),
+                        (&snap.secondary, 7 * 24 * 60),
+                    ] {
+                        if let Some(w) = window_opt {
+                            if let Some(pct) = w.used_percent {
+                                if pct.is_finite() {
+                                    let mins = w.window_duration_mins.unwrap_or(fallback_mins);
+                                    probe.rate_limits.push(CodexLiveRateLimitWindow {
+                                        label: label_for_mins(mins).to_string(),
+                                        used_percent: pct.clamp(0.0, 100.0) as f32,
+                                        resets_at_epoch_secs: w.resets_at.filter(|&v| v > 0),
+                                    });
+                                }
+                            }
+                        }
                     }
-                    models.push(Model {
-                        id: native.model,
-                        label,
-                        options,
-                    });
-                }
-                cursor = response.next_cursor.unwrap_or_default();
-                if cursor.is_empty() {
-                    break;
+                    if let Some(ind) = &snap.individual_limit {
+                        if let Some(rem) = ind.remaining_percent {
+                            if rem.is_finite() {
+                                probe.rate_limits.push(CodexLiveRateLimitWindow {
+                                    label: "Monthly credit limit".to_string(),
+                                    used_percent: (100.0 - rem).clamp(0.0, 100.0) as f32,
+                                    resets_at_epoch_secs: ind.resets_at.filter(|&v| v > 0),
+                                });
+                            }
+                        }
+                    }
                 }
             }
-            Ok(models)
-        })();
-        client.close();
-        res
-    }
+        }
+
+        // 3. Paginated live model list.
+        let mut models = Vec::new();
+        let mut cursor = String::new();
+        loop {
+            let mut params = serde_json::Map::new();
+            if !cursor.is_empty() {
+                params.insert("cursor".to_string(), Value::String(cursor.clone()));
+            }
+            #[derive(Deserialize, Default)]
+            struct ModelListResponse {
+                #[serde(default)]
+                data: Vec<CodexNativeModel>,
+                #[serde(rename = "nextCursor", default)]
+                next_cursor: Option<String>,
+            }
+            #[derive(Deserialize, Default)]
+            struct CodexNativeModel {
+                #[serde(default)]
+                model: String,
+                #[serde(rename = "displayName", default)]
+                display_name: String,
+                #[serde(rename = "isDefault", default)]
+                is_default: bool,
+                #[serde(default)]
+                hidden: bool,
+                #[serde(rename = "defaultReasoningEffort", default)]
+                default_reasoning_effort: String,
+                #[serde(rename = "supportedReasoningEfforts", default)]
+                supported_reasoning_efforts: Vec<EffortItem>,
+                #[serde(rename = "serviceTiers", default)]
+                service_tiers: Vec<TierItem>,
+                #[serde(rename = "additionalSpeedTiers", default)]
+                additional_speed_tiers: Vec<String>,
+                #[serde(rename = "inputModalities", default)]
+                input_modalities: Vec<String>,
+                #[serde(rename = "contextWindow", default)]
+                context_window: Option<u64>,
+                #[serde(rename = "maxOutputTokens", default)]
+                max_output_tokens: Option<u64>,
+            }
+            #[derive(Deserialize, Default)]
+            struct EffortItem {
+                #[serde(rename = "reasoningEffort", default)]
+                reasoning_effort: String,
+            }
+            #[derive(Deserialize, Default)]
+            struct TierItem {
+                #[serde(default)]
+                id: String,
+            }
+            let response: ModelListResponse =
+                client.call_timeout(&ctx, "model/list", Value::Object(params), timeout)?;
+            for native in response.data {
+                if native.model.trim().is_empty() || native.hidden {
+                    continue;
+                }
+                let label = if native.display_name.is_empty() {
+                    native.model.clone()
+                } else {
+                    native.display_name
+                };
+                let mut options = Vec::new();
+                let efforts: Vec<String> = native
+                    .supported_reasoning_efforts
+                    .into_iter()
+                    .map(|e| e.reasoning_effort)
+                    .filter(|e| !e.is_empty())
+                    .collect();
+                if !efforts.is_empty() {
+                    let default_effort = if native.default_reasoning_effort.is_empty() {
+                        efforts[0].clone()
+                    } else {
+                        native.default_reasoning_effort
+                    };
+                    options.push(ModelOption {
+                        id: "reasoningEffort".to_string(),
+                        label: "Reasoning".to_string(),
+                        option_type: "select".to_string(),
+                        values: efforts,
+                        default: Some(Value::String(default_effort)),
+                    });
+                }
+                let mut tiers: Vec<String> = native
+                    .service_tiers
+                    .into_iter()
+                    .map(|t| t.id)
+                    .filter(|t| !t.is_empty())
+                    .collect();
+                for tier in native.additional_speed_tiers {
+                    if !tier.is_empty() && !tiers.contains(&tier) {
+                        tiers.push(tier);
+                    }
+                }
+                if !tiers.is_empty() {
+                    let mut values = vec!["default".to_string()];
+                    for tier in tiers {
+                        if !values.contains(&tier) {
+                            values.push(tier);
+                        }
+                    }
+                    options.push(ModelOption {
+                        id: "serviceTier".to_string(),
+                        label: "Speed".to_string(),
+                        option_type: "select".to_string(),
+                        values,
+                        default: Some(Value::String("default".to_string())),
+                    });
+                }
+                let supports_images = if native.input_modalities.is_empty() {
+                    Some(true)
+                } else {
+                    Some(
+                        native
+                            .input_modalities
+                            .iter()
+                            .any(|m| m.eq_ignore_ascii_case("image")),
+                    )
+                };
+                models.push(Model {
+                    id: native.model,
+                    label,
+                    options,
+                    is_default: native.is_default,
+                    context_window: native.context_window,
+                    max_output_tokens: native.max_output_tokens,
+                    supports_images,
+                    ..Default::default()
+                });
+            }
+            cursor = response.next_cursor.unwrap_or_default();
+            if cursor.is_empty() {
+                break;
+            }
+        }
+        probe.models = models;
+        Ok(probe)
+    })();
+    client.close();
+    res
 }
 
 fn codex_selection_settings(selection: &ModelSelection) -> Value {

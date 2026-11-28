@@ -13,13 +13,16 @@ pub mod tools;
 #[cfg(test)]
 mod tests;
 
-pub use acp::ACPAdapter;
+pub use acp::{probe_acp_live, ACPAdapter, AcpLiveProbe};
 pub use adapter::{emit_assistant, prompt_text, stable_id, Adapter, EmitFn, Executor, RunRequest};
 pub use claude::ClaudeAdapter;
-pub use codex::CodexAdapter;
-pub use discovery::{known_provider_directories, native_environment, resolve_provider_binary};
+pub use codex::{probe_codex_live, CodexAdapter, CodexLiveProbe, CodexLiveRateLimitWindow};
+pub use discovery::{
+    build_cli_command, build_cli_command_str, known_provider_directories, native_environment,
+    resolve_provider_binary,
+};
 pub use models::{default_model, Model, ModelOption};
-pub use pi::PiAdapter;
+pub use pi::{probe_pi_live, PiAdapter};
 pub use process::{BoundedStderr, ProcessError, DEFAULT_STDERR_LIMIT};
 pub use replay::{ReplayAdapter, SequenceAdapter};
 pub use rpc::{

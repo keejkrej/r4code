@@ -105,6 +105,7 @@ impl Orchestrator {
             settled_at: None,
             last_visited_at: None,
             deleted_at: None,
+            ..Default::default()
         };
         thread_defaults(&mut child_thread);
 

@@ -467,82 +467,18 @@ impl Adapter for PiAdapter {
         }
     }
 
-    fn models(&self, ctx: &ExecutionContext, cwd: &str) -> Result<Vec<Model>, Error> {
+    fn models(&self, _ctx: &ExecutionContext, cwd: &str) -> Result<Vec<Model>, Error> {
         let binary = if self.binary.is_empty() {
             "pi".to_string()
         } else {
             self.binary.clone()
         };
-        let mut args = vec![
-            "--mode".to_string(),
-            "rpc".to_string(),
-            "--no-tools".to_string(),
-            "--no-extensions".to_string(),
-            "--no-mcp".to_string(),
-            "--no-skills".to_string(),
-            "--no-prompt-templates".to_string(),
-            "--no-context-files".to_string(),
-            "--no-approve".to_string(),
-            "--offline".to_string(),
-        ];
+        let mut extra = Vec::new();
         if !self.session_dir.is_empty() {
-            args.push("--session-dir".to_string());
-            args.push(self.session_dir.clone());
+            extra.push("--session-dir".to_string());
+            extra.push(self.session_dir.clone());
         }
-        let client = RpcClient::start(RpcClientOptions {
-            binary,
-            args,
-            dir: cwd.to_string(),
-            id_prefix: "g0code-".to_string(),
-            ..Default::default()
-        })?;
-        let res = (|| {
-            let mut state_rec = serde_json::Map::new();
-            state_rec.insert("type".to_string(), Value::String("get_state".to_string()));
-            let _state: Value = client.request_record(ctx, state_rec)?;
-            let mut mod_rec = serde_json::Map::new();
-            mod_rec.insert(
-                "type".to_string(),
-                Value::String("get_available_models".to_string()),
-            );
-            let response: PiModelsResponse = client.request_record(ctx, mod_rec)?;
-            let mut models = Vec::with_capacity(response.data.models.len());
-            for native in response.data.models {
-                let label = if native.name.is_empty() {
-                    native.id.clone()
-                } else {
-                    native.name.clone()
-                };
-                let mut model = Model {
-                    id: format!("{}/{}", native.provider, native.id),
-                    label,
-                    options: Vec::new(),
-                };
-                let levels = pi_thinking_levels(&native);
-                if !levels.is_empty() {
-                    let default_level = if native
-                        .thinking_level_map
-                        .get("high")
-                        .is_some_and(|v| v.is_some())
-                    {
-                        "high"
-                    } else {
-                        "medium"
-                    };
-                    model.options.push(ModelOption {
-                        id: "thinking".to_string(),
-                        label: "Thinking".to_string(),
-                        option_type: "select".to_string(),
-                        values: levels,
-                        default: Some(Value::String(default_level.to_string())),
-                    });
-                }
-                models.push(model);
-            }
-            Ok(models)
-        })();
-        client.close();
-        res
+        probe_pi_live(&binary, &extra, cwd, Duration::from_secs(15))
     }
 
     fn run(
@@ -681,6 +617,12 @@ struct PiNativeModel {
     provider: String,
     #[serde(default)]
     reasoning: bool,
+    #[serde(rename = "contextWindow", default)]
+    context_window: Option<u64>,
+    #[serde(rename = "maxTokens", default)]
+    max_tokens: Option<u64>,
+    #[serde(default)]
+    input: Vec<String>,
     #[serde(rename = "thinkingLevelMap", default)]
     thinking_level_map: HashMap<String, Option<String>>,
 }
@@ -697,9 +639,129 @@ struct PiModelsData {
     models: Vec<PiNativeModel>,
 }
 
+/// Live `pi --mode rpc` probe (`get_state` + `get_available_models`) with bounded timeout.
+pub fn probe_pi_live(
+    binary: &str,
+    extra_args: &[String],
+    cwd: &str,
+    timeout: Duration,
+) -> Result<Vec<Model>, Error> {
+    let mut args = vec![
+        "--mode".to_string(),
+        "rpc".to_string(),
+        "--no-tools".to_string(),
+        "--no-extensions".to_string(),
+        "--no-mcp".to_string(),
+        "--no-skills".to_string(),
+        "--no-prompt-templates".to_string(),
+        "--no-context-files".to_string(),
+        "--no-approve".to_string(),
+        "--offline".to_string(),
+    ];
+    args.extend(extra_args.iter().cloned());
+    let client = RpcClient::start(RpcClientOptions {
+        binary: binary.to_string(),
+        args,
+        dir: cwd.to_string(),
+        id_prefix: "pi-".to_string(),
+        ..Default::default()
+    })?;
+    let ctx = ExecutionContext::new();
+    let res = (|| -> Result<Vec<Model>, Error> {
+        let mut state_rec = serde_json::Map::new();
+        state_rec.insert("type".to_string(), Value::String("get_state".to_string()));
+        let state_val: Value = client.request_record_timeout(&ctx, state_rec, timeout)?;
+        let active_slug = state_val
+            .pointer("/data/model")
+            .and_then(|m| {
+                let prov = m.get("provider").and_then(|v| v.as_str()).unwrap_or("");
+                let id = m.get("id").and_then(|v| v.as_str()).unwrap_or("");
+                if !prov.is_empty() && !id.is_empty() {
+                    Some(format!("{prov}/{id}"))
+                } else if !id.is_empty() {
+                    Some(id.to_string())
+                } else {
+                    None
+                }
+            });
+
+        let mut mod_rec = serde_json::Map::new();
+        mod_rec.insert(
+            "type".to_string(),
+            Value::String("get_available_models".to_string()),
+        );
+        let response: PiModelsResponse = client.request_record_timeout(&ctx, mod_rec, timeout)?;
+        let mut models = Vec::with_capacity(response.data.models.len());
+        for native in response.data.models {
+            if native.id.trim().is_empty() {
+                continue;
+            }
+            let slug = if native.provider.is_empty() {
+                native.id.clone()
+            } else {
+                format!("{}/{}", native.provider, native.id)
+            };
+            let label = if native.name.is_empty() {
+                native.id.clone()
+            } else {
+                native.name.clone()
+            };
+            let sub_provider = if native.provider.is_empty() {
+                None
+            } else {
+                Some(native.provider.clone())
+            };
+            let supports_images = if native.input.is_empty() {
+                None
+            } else {
+                Some(native.input.iter().any(|m| m.eq_ignore_ascii_case("image")))
+            };
+            let is_default = active_slug.as_deref() == Some(slug.as_str());
+            let mut model = Model {
+                id: slug,
+                label,
+                options: Vec::new(),
+                sub_provider,
+                is_default,
+                context_window: native.context_window,
+                max_output_tokens: native.max_tokens,
+                supports_images,
+                ..Default::default()
+            };
+            let levels = pi_thinking_levels(&native);
+            if !levels.is_empty() {
+                let default_level = if levels.iter().any(|l| l == "high") {
+                    "high".to_string()
+                } else if levels.iter().any(|l| l == "medium") {
+                    "medium".to_string()
+                } else {
+                    levels[0].clone()
+                };
+                model.options.push(ModelOption {
+                    id: "thinking".to_string(),
+                    label: "Thinking".to_string(),
+                    option_type: "select".to_string(),
+                    values: levels,
+                    default: Some(Value::String(default_level)),
+                });
+            }
+            models.push(model);
+        }
+        Ok(models)
+    })();
+    client.close();
+    res
+}
+
 fn pi_thinking_levels(model: &PiNativeModel) -> Vec<String> {
     if !model.reasoning {
         return Vec::new();
+    }
+    if model.thinking_level_map.is_empty() {
+        return ["off", "minimal", "low", "medium", "high"]
+            .iter()
+            .map(|s| (*s).to_string())
+            .collect();
     }
     let mut levels = Vec::with_capacity(7);
     for level in ["off", "minimal", "low", "medium", "high", "xhigh", "max"] {

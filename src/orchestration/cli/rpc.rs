@@ -1,10 +1,10 @@
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::process::{Child, ChildStdin, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
@@ -13,7 +13,7 @@ use serde_json::{json, Value};
 use crate::orchestration::errors::Error;
 use crate::orchestration::outbox::ExecutionContext;
 
-use super::discovery::{native_environment, resolve_provider_binary};
+use super::discovery::{build_cli_command, native_environment, resolve_provider_binary};
 use super::process::{BoundedStderr, ProcessError, DEFAULT_STDERR_LIMIT};
 
 #[derive(Debug, Clone)]
@@ -72,9 +72,8 @@ pub struct RpcClient {
 impl RpcClient {
     pub fn start(opts: RpcClientOptions) -> Result<Arc<Self>, Error> {
         let resolved_binary = resolve_provider_binary(&opts.binary)?;
-        let mut cmd = Command::new(&resolved_binary);
-        cmd.args(&opts.args)
-            .stdin(Stdio::piped())
+        let mut cmd = build_cli_command(&resolved_binary, &opts.args);
+        cmd.stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         if !opts.dir.is_empty() {
@@ -386,11 +385,31 @@ impl RpcClient {
         method: &str,
         params: Value,
     ) -> Result<T, Error> {
+        self.call_opt_timeout(ctx, method, params, None)
+    }
+
+    pub fn call_timeout<T: DeserializeOwned>(
+        &self,
+        ctx: &ExecutionContext,
+        method: &str,
+        params: Value,
+        timeout: Duration,
+    ) -> Result<T, Error> {
+        self.call_opt_timeout(ctx, method, params, Some(timeout))
+    }
+
+    fn call_opt_timeout<T: DeserializeOwned>(
+        &self,
+        ctx: &ExecutionContext,
+        method: &str,
+        params: Value,
+        timeout: Option<Duration>,
+    ) -> Result<T, Error> {
         let mut rec = serde_json::Map::new();
         rec.insert("jsonrpc".to_string(), Value::String("2.0".to_string()));
         rec.insert("method".to_string(), Value::String(method.to_string()));
         rec.insert("params".to_string(), params);
-        self.request_record(ctx, rec)
+        self.request_record_opt_timeout(ctx, rec, timeout)
     }
 
     pub fn call_unit(
@@ -403,7 +422,22 @@ impl RpcClient {
         rec.insert("jsonrpc".to_string(), Value::String("2.0".to_string()));
         rec.insert("method".to_string(), Value::String(method.to_string()));
         rec.insert("params".to_string(), params);
-        let _ = self.request_record_raw(ctx, rec)?;
+        let _ = self.request_record_raw_opt_timeout(ctx, rec, None)?;
+        Ok(())
+    }
+
+    pub fn call_unit_timeout(
+        &self,
+        ctx: &ExecutionContext,
+        method: &str,
+        params: Value,
+        timeout: Duration,
+    ) -> Result<(), Error> {
+        let mut rec = serde_json::Map::new();
+        rec.insert("jsonrpc".to_string(), Value::String("2.0".to_string()));
+        rec.insert("method".to_string(), Value::String(method.to_string()));
+        rec.insert("params".to_string(), params);
+        let _ = self.request_record_raw_opt_timeout(ctx, rec, Some(timeout))?;
         Ok(())
     }
 
@@ -412,7 +446,25 @@ impl RpcClient {
         ctx: &ExecutionContext,
         record: serde_json::Map<String, Value>,
     ) -> Result<T, Error> {
-        let resp = self.request_record_raw(ctx, record)?;
+        self.request_record_opt_timeout(ctx, record, None)
+    }
+
+    pub fn request_record_timeout<T: DeserializeOwned>(
+        &self,
+        ctx: &ExecutionContext,
+        record: serde_json::Map<String, Value>,
+        timeout: Duration,
+    ) -> Result<T, Error> {
+        self.request_record_opt_timeout(ctx, record, Some(timeout))
+    }
+
+    fn request_record_opt_timeout<T: DeserializeOwned>(
+        &self,
+        ctx: &ExecutionContext,
+        record: serde_json::Map<String, Value>,
+        timeout: Option<Duration>,
+    ) -> Result<T, Error> {
+        let resp = self.request_record_raw_opt_timeout(ctx, record, timeout)?;
         if let Some(res_val) = resp.result {
             from_value_lenient(res_val).map_err(|e| Error::provider(e.to_string()))
         } else {
@@ -423,7 +475,16 @@ impl RpcClient {
     pub fn request_record_raw(
         &self,
         ctx: &ExecutionContext,
+        record: serde_json::Map<String, Value>,
+    ) -> Result<RpcResponse, Error> {
+        self.request_record_raw_opt_timeout(ctx, record, None)
+    }
+
+    fn request_record_raw_opt_timeout(
+        &self,
+        ctx: &ExecutionContext,
         mut record: serde_json::Map<String, Value>,
+        timeout: Option<Duration>,
     ) -> Result<RpcResponse, Error> {
         let (id, key) = self.next_request_id();
         record.insert("id".to_string(), id);
@@ -438,7 +499,7 @@ impl RpcClient {
             self.state.pending.lock().unwrap().remove(&key);
             return Err(err);
         }
-        self.wait_response(ctx, &key, rx)
+        self.wait_response(ctx, &key, rx, timeout.map(|d| Instant::now() + d))
     }
 
     pub fn notify(&self, method: &str, params: Option<Value>) -> Result<(), Error> {
@@ -473,7 +534,7 @@ impl RpcClient {
             self.state.pending.lock().unwrap().remove(&key);
             return Err(err);
         }
-        let _ = self.wait_response(ctx, &key, rx)?;
+        let _ = self.wait_response(ctx, &key, rx, None)?;
         Ok(())
     }
 
@@ -495,11 +556,18 @@ impl RpcClient {
         ctx: &ExecutionContext,
         key: &str,
         rx: mpsc::Receiver<RpcResponse>,
+        deadline: Option<Instant>,
     ) -> Result<RpcResponse, Error> {
         loop {
             if ctx.is_cancelled() {
                 self.state.pending.lock().unwrap().remove(key);
                 return Err(Error::provider("execution context cancelled"));
+            }
+            if let Some(limit) = deadline {
+                if Instant::now() >= limit {
+                    self.state.pending.lock().unwrap().remove(key);
+                    return Err(Error::provider("rpc request timed out"));
+                }
             }
             match rx.recv_timeout(Duration::from_millis(20)) {
                 Ok(resp) => {

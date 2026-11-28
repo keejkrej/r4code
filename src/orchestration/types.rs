@@ -170,6 +170,40 @@ pub struct ForkedFrom {
     pub provider_turn_id: Option<ProviderTurnID>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct LinkedPullRequestRef {
+    #[serde(default)]
+    pub provider: String,
+    #[serde(default)]
+    pub repository: String,
+    #[serde(default)]
+    pub number: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub is_draft: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct LinkedIssueRef {
+    #[serde(default)]
+    pub provider: String,
+    #[serde(default)]
+    pub key: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Thread {
@@ -215,6 +249,26 @@ pub struct Thread {
     pub last_visited_at: Option<DateTime<Utc>>,
     #[serde(default)]
     pub deleted_at: Option<DateTime<Utc>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pinned_at: Option<DateTime<Utc>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pin_order_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_order_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snoozed_until: Option<DateTime<Utc>>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub snoozed_indefinitely: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_settle_disabled_at: Option<DateTime<Utc>>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub unread: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub linked_pull_requests: Vec<LinkedPullRequestRef>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub linked_issues: Vec<LinkedIssueRef>,
 }
 
 impl Default for Thread {
@@ -241,6 +295,16 @@ impl Default for Thread {
             settled_at: None,
             last_visited_at: None,
             deleted_at: None,
+            pinned_at: None,
+            pin_order_key: None,
+            active_order_key: None,
+            snoozed_until: None,
+            snoozed_indefinitely: false,
+            auto_settle_disabled_at: None,
+            unread: false,
+            tags: Vec::new(),
+            linked_pull_requests: Vec::new(),
+            linked_issues: Vec::new(),
         }
     }
 }

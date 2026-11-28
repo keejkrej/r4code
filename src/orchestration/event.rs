@@ -25,6 +25,10 @@ pub const EVENT_THREAD_RUNTIME_MODE_UPDATED: &str = "thread.runtime-mode-updated
 pub const EVENT_THREAD_INTERACTION_MODE_UPDATED: &str = "thread.interaction-mode-updated";
 pub const EVENT_THREAD_MODEL_SELECTION_UPDATED: &str = "thread.model-selection-updated";
 pub const EVENT_THREAD_PROVIDER_SWITCHED: &str = "thread.provider-switched";
+pub const EVENT_THREAD_TAGS_UPDATED: &str = "thread.tags-updated";
+pub const EVENT_THREAD_REORDERED: &str = "thread.reordered";
+pub const EVENT_THREAD_AUTO_SETTLE_UPDATED: &str = "thread.auto-settle-updated";
+pub const EVENT_THREAD_STOPPED: &str = "thread.stopped";
 pub const EVENT_RUN_CREATED: &str = "run.created";
 pub const EVENT_RUN_UPDATED: &str = "run.updated";
 pub const EVENT_RUN_BACKGROUND_WORK_CANCELLED: &str = "run.background-work-cancelled";
@@ -158,7 +162,11 @@ impl EventPayload {
             | EVENT_THREAD_RUNTIME_MODE_UPDATED
             | EVENT_THREAD_INTERACTION_MODE_UPDATED
             | EVENT_THREAD_MODEL_SELECTION_UPDATED
-            | EVENT_THREAD_PROVIDER_SWITCHED => {
+            | EVENT_THREAD_PROVIDER_SWITCHED
+            | EVENT_THREAD_TAGS_UPDATED
+            | EVENT_THREAD_REORDERED
+            | EVENT_THREAD_AUTO_SETTLE_UPDATED
+            | EVENT_THREAD_STOPPED => {
                 serde_json::from_value(data).map(Self::Thread).map_err(decode_err)
             }
             EVENT_RUN_CREATED | EVENT_RUN_UPDATED => {
