@@ -175,7 +175,13 @@ impl AppUiBridge {
         guard.active_project_id = state
             .active_project()
             .map(|p| p.id.clone())
-            .or_else(|| state.sidebar_project_filter.clone())
+            .or_else(|| {
+                state
+                    .sidebar_project_filter
+                    .as_deref()
+                    .filter(|id| *id != crate::ui::state::NO_PROJECT_FILTER_ID)
+                    .map(str::to_string)
+            })
             .or_else(|| state.projects.first().map(|p| p.id.clone()));
         guard.active_cwd = state
             .active_thread()

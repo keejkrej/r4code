@@ -7,7 +7,7 @@ pub mod scenes;
 pub mod view_models;
 
 pub use actions::{CallbackCommandSink, UiAction, UiCommand, UiCommandSink, VecCommandSink};
-pub use app_state::UiState;
+pub use app_state::{NO_PROJECT_FILTER_ID, UiState};
 pub use scenes::{FIXED_TIMESTAMP, SCENE_NAMES, apply_scene, rune_scenes, state_for_scene};
 pub use view_models::{
     AgentTaskStatus, AgentTaskVm, AppStateSnapshotVm, ApprovalOptionVm, ApprovalRequestVm,

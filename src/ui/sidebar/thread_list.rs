@@ -5,7 +5,9 @@
 use rune::{Color, Cursor, El, ScrollSpec, Span, col, icon, row, spacer, text};
 use rune_kit::ScrollBar;
 
-use crate::ui::state::{DialogVm, ProjectVm, SidebarMode, ThreadVm, UiAction, UiState};
+use crate::ui::state::{
+    DialogVm, NO_PROJECT_FILTER_ID, ProjectVm, SidebarMode, ThreadVm, UiAction, UiState,
+};
 use crate::ui::theme::{
     ResolvedTheme, ThemeMode, icons, layout, project_monogram_colors, radii,
 };
@@ -57,7 +59,11 @@ pub fn thread_list_view(state: &UiState, theme: &ResolvedTheme) -> El {
     } else {
         match state.settings.sidebar_mode {
             SidebarMode::Inbox => {
-                inner = render_activity_list(inner, state, &filtered, theme);
+                if filtered.is_empty() && state.sidebar_project_filter.is_some() {
+                    inner = inner.child(empty_filtered_state(state, theme));
+                } else {
+                    inner = render_activity_list(inner, state, &filtered, theme);
+                }
             }
             SidebarMode::ProjectFolders => {
                 inner = render_project_folders(inner, state, &filtered, theme);
@@ -118,6 +124,58 @@ fn empty_sidebar_state(theme: &ResolvedTheme) -> El {
                 .child(icon(&icons::PLUS, 12.0).color(pal.sidebar_foreground.alpha(0.85)))
                 .child(
                     text("Add project")
+                        .font(theme.ty.xs_medium)
+                        .color(pal.sidebar_foreground),
+                ),
+        )
+}
+
+fn empty_filtered_state(state: &UiState, theme: &ResolvedTheme) -> El {
+    let pal = &theme.palette;
+    let heading = match state.sidebar_project_filter.as_deref() {
+        Some(NO_PROJECT_FILTER_ID) => "No threads without a project".to_string(),
+        Some(pid) => state
+            .projects
+            .iter()
+            .find(|p| p.id == pid)
+            .map(|p| format!("No threads in {}", p.name))
+            .unwrap_or_else(|| "No matching threads".to_string()),
+        None => "No threads yet".to_string(),
+    };
+
+    col()
+        .key("sidebar-empty-filtered-state")
+        .w_full()
+        .pt(28.0)
+        .px(10.0)
+        .gap(10.0)
+        .items_center()
+        .child(
+            text(heading)
+                .font(theme.ty.xs)
+                .color(pal.sidebar_muted_fg)
+                .wrap(),
+        )
+        .child(
+            row()
+                .key("sidebar-clear-project-filter")
+                .role("button")
+                .label("Show all projects")
+                .h(28.0)
+                .px(10.0)
+                .gap(5.0)
+                .center()
+                .radius(radii::MD)
+                .fill(Color::TRANSPARENT)
+                .hover_fill(pal.sidebar_row_hover)
+                .border(1.0, pal.border)
+                .border_layout()
+                .cursor(Cursor::Pointer)
+                .on_press(|s: &mut UiState| {
+                    s.dispatch(UiAction::SetProjectFilter(None));
+                })
+                .child(
+                    text("Show all projects")
                         .font(theme.ty.xs_medium)
                         .color(pal.sidebar_foreground),
                 ),
@@ -211,9 +269,17 @@ fn render_project_folders(
 ) -> El {
     let pal = &theme.palette;
     let mut jump_counter: usize = 1;
+    let active_filter = state.sidebar_project_filter.as_deref();
 
-    let mut ordered_projects: Vec<&ProjectVm> =
-        state.projects.iter().filter(|p| !p.archived).collect();
+    let mut ordered_projects: Vec<&ProjectVm> = match active_filter {
+        Some(NO_PROJECT_FILTER_ID) => Vec::new(),
+        Some(pid) => state
+            .projects
+            .iter()
+            .filter(|p| !p.archived && p.id == pid)
+            .collect(),
+        None => state.projects.iter().filter(|p| !p.archived).collect(),
+    };
     ordered_projects.sort_by_key(|p| !p.pinned);
 
     for proj in ordered_projects {
@@ -331,12 +397,17 @@ fn render_project_folders(
         root = root.child(folder_col);
     }
 
-    // Unattached / scratch threads
-    let unattached: Vec<&ThreadVm> = filtered
-        .iter()
-        .copied()
-        .filter(|t| !t.settled && t.project_id.is_none())
-        .collect();
+    // Unattached / scratch threads (shown under All projects or No project filter)
+    let show_unattached = active_filter.is_none() || active_filter == Some(NO_PROJECT_FILTER_ID);
+    let unattached: Vec<&ThreadVm> = if show_unattached {
+        filtered
+            .iter()
+            .copied()
+            .filter(|t| !t.settled && t.project_id.is_none())
+            .collect()
+    } else {
+        Vec::new()
+    };
     if !unattached.is_empty() {
         let mut scratch_col = col()
             .key("sidebar-folder-scratch")
@@ -361,6 +432,8 @@ fn render_project_folders(
             scratch_col = scratch_col.child(folder_thread_row_view(thread, state, theme, None));
         }
         root = root.child(scratch_col);
+    } else if active_filter == Some(NO_PROJECT_FILTER_ID) {
+        root = root.child(empty_filtered_state(state, theme));
     }
 
     root

@@ -32,6 +32,8 @@ pub enum UiAction {
     SelectThread(String),
     CreateNewThread { project_id: Option<String>, env_mode: WorkspaceEnvMode },
     SetProjectFilter(Option<String>),
+    ToggleProjectFilterMenu,
+    CloseProjectFilterMenu,
     ToggleProjectExpanded(String),
     ToggleProjectPinned(String),
     AddProject(String),

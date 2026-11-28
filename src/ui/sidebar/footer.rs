@@ -84,9 +84,9 @@ pub fn sidebar_footer_view(state: &UiState, theme: &ResolvedTheme) -> El {
     // 3. Pinned `Settled   N >` row (hidden in empty state, matching t3code-empty-welcome vs active)
     if !state.projects.is_empty() || !state.threads.is_empty() {
         let settled_count = state
-            .threads
-            .iter()
-            .filter(|t| !t.archived && t.settled)
+            .filtered_threads()
+            .into_iter()
+            .filter(|t| t.settled)
             .count();
         let expanded = is_settled_drawer_open();
         footer = footer.child(

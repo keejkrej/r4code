@@ -19,6 +19,10 @@ use super::view_models::{
     UserMessageVm, WorkspaceSearchHitVm,
 };
 
+/// Sentinel `sidebar_project_filter` value representing threads without an attached project
+/// ("No project" in the sidebar project filter menu).
+pub const NO_PROJECT_FILTER_ID: &str = "__no_project__";
+
 /// Single source of truth for the Rune desktop UI, read by all Wave 3 view modules
 /// and mutated through `UiState::dispatch` or `AppHandle::update`.
 pub struct UiState {
@@ -44,6 +48,8 @@ pub struct UiState {
     pub threads: Vec<ThreadVm>,
     pub sidebar_search: TextEdit,
     pub sidebar_project_filter: Option<String>,
+    pub sidebar_project_menu_open: bool,
+    pub sidebar_project_menu_search: TextEdit,
     pub settled_visible_limit: usize,
     pub inline_rename_thread_id: Option<String>,
     pub inline_rename_edit: TextEdit,
@@ -151,6 +157,8 @@ impl Default for UiState {
             threads: Vec::new(),
             sidebar_search: TextEdit::new(""),
             sidebar_project_filter: None,
+            sidebar_project_menu_open: false,
+            sidebar_project_menu_search: TextEdit::new(""),
             settled_visible_limit: 10,
             inline_rename_thread_id: None,
             inline_rename_edit: TextEdit::new(""),
@@ -263,7 +271,12 @@ impl UiState {
             active_project_id: self
                 .active_project()
                 .map(|p| p.id.clone())
-                .or_else(|| self.sidebar_project_filter.clone()),
+                .or_else(|| {
+                    self.sidebar_project_filter
+                        .as_deref()
+                        .filter(|id| *id != NO_PROJECT_FILTER_ID)
+                        .map(str::to_string)
+                }),
             nav_back: self.nav_back.clone(),
             nav_forward: self.nav_forward.clone(),
             drafts_by_thread: drafts,
@@ -367,10 +380,10 @@ impl UiState {
         self.threads
             .iter()
             .filter(|t| !t.archived)
-            .filter(|t| {
-                self.sidebar_project_filter
-                    .as_deref()
-                    .is_none_or(|pid| t.project_id.as_deref() == Some(pid))
+            .filter(|t| match self.sidebar_project_filter.as_deref() {
+                None => true,
+                Some(NO_PROJECT_FILTER_ID) => t.project_id.is_none(),
+                Some(pid) => t.project_id.as_deref() == Some(pid),
             })
             .filter(|t| {
                 if q.is_empty() {
@@ -554,6 +567,18 @@ impl UiState {
             }
             UiAction::SetProjectFilter(filter) => {
                 self.sidebar_project_filter = filter;
+                self.sidebar_project_menu_open = false;
+                self.sidebar_project_menu_search.clear();
+            }
+            UiAction::ToggleProjectFilterMenu => {
+                self.sidebar_project_menu_open = !self.sidebar_project_menu_open;
+                if !self.sidebar_project_menu_open {
+                    self.sidebar_project_menu_search.clear();
+                }
+            }
+            UiAction::CloseProjectFilterMenu => {
+                self.sidebar_project_menu_open = false;
+                self.sidebar_project_menu_search.clear();
             }
             UiAction::ToggleProjectExpanded(project_id) => {
                 if let Some(p) = self.projects.iter_mut().find(|p| p.id == project_id) {
@@ -1795,6 +1820,8 @@ impl UiState {
                 });
             }
             UiAction::OpenDialog(dialog) => {
+                self.sidebar_project_menu_open = false;
+                self.sidebar_project_menu_search.clear();
                 match &dialog {
                     DialogVm::AddProject { path_input, .. } => {
                         self.dialog_add_project_path_edit.replace_text(path_input);

@@ -5,7 +5,7 @@
 use rune::{Cursor, El, TextStyle, col, icon, row, text};
 
 use crate::ui::state::{
-    DialogVm, ProviderHealthStatus, UiAction, UiState, WorkspaceEnvMode,
+    DialogVm, NO_PROJECT_FILTER_ID, ProviderHealthStatus, UiAction, UiState, WorkspaceEnvMode,
 };
 use crate::ui::theme::{ResolvedTheme, icons, radii};
 
@@ -83,7 +83,9 @@ pub fn no_active_thread_state(state: &UiState, theme: &ResolvedTheme) -> El {
     let ty = &theme.ty;
     let default_proj_id = state
         .sidebar_project_filter
-        .clone()
+        .as_deref()
+        .filter(|id| *id != NO_PROJECT_FILTER_ID)
+        .map(str::to_string)
         .or_else(|| state.projects.first().map(|pr| pr.id.clone()));
 
     let mut content = col()
