@@ -1,11 +1,12 @@
 use std::collections::BTreeMap;
 
+use chrono::{DateTime, Utc};
 use serde::de::Error as DeError;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
 
 use crate::orchestration::errors::{Error, ErrorKind, require_id};
-use crate::orchestration::event::StoredEvent;
+use crate::orchestration::event::{CheckpointRollbackRequest, StoredEvent};
 use crate::orchestration::ids::*;
 use crate::orchestration::types::*;
 
@@ -15,15 +16,40 @@ pub const COMMAND_THREAD_CREATE: &str = "thread.create";
 pub const COMMAND_THREAD_ARCHIVE: &str = "thread.archive";
 pub const COMMAND_THREAD_UNARCHIVE: &str = "thread.unarchive";
 pub const COMMAND_THREAD_DELETE: &str = "thread.delete";
+pub const COMMAND_THREAD_SETTLE: &str = "thread.settle";
+pub const COMMAND_THREAD_AUTO_SETTLE: &str = "thread.auto-settle";
+pub const COMMAND_THREAD_UNSETTLE: &str = "thread.unsettle";
+pub const COMMAND_THREAD_AUTO_SETTLE_SET: &str = "thread.auto-settle.set";
+pub const COMMAND_THREAD_SNOOZE: &str = "thread.snooze";
+pub const COMMAND_THREAD_UNSNOOZE: &str = "thread.unsnooze";
+pub const COMMAND_THREAD_PIN: &str = "thread.pin";
+pub const COMMAND_THREAD_UNPIN: &str = "thread.unpin";
+pub const COMMAND_THREAD_PIN_REORDER: &str = "thread.pin.reorder";
+pub const COMMAND_THREAD_ACTIVE_REORDER: &str = "thread.active.reorder";
+pub const COMMAND_THREAD_TAG_SET: &str = "thread.tag.set";
+pub const COMMAND_THREAD_VISIT: &str = "thread.visit";
+pub const COMMAND_THREAD_MARK_UNREAD: &str = "thread.mark-unread";
+pub const COMMAND_THREAD_METADATA_UPDATE: &str = "thread.metadata.update";
 pub const COMMAND_THREAD_RUNTIME_MODE_SET: &str = "thread.runtime-mode.set";
+pub const COMMAND_THREAD_INTERACTION_MODE_SET: &str = "thread.interaction-mode.set";
+pub const COMMAND_THREAD_MODEL_SELECTION_SET: &str = "thread.model-selection.set";
+pub const COMMAND_PROVIDER_SESSION_DETACH: &str = "provider-session.detach";
 pub const COMMAND_MESSAGE_DISPATCH: &str = "message.dispatch";
 pub const COMMAND_RUN_INTERRUPT: &str = "run.interrupt";
 pub const COMMAND_RUNTIME_REQUEST_RESPOND: &str = "runtime-request.respond";
 pub const COMMAND_THREAD_FORK: &str = "thread.fork";
+pub const COMMAND_THREAD_MERGE_BACK: &str = "thread.merge_back";
 pub const COMMAND_DELEGATED_TASK_REQUEST: &str = "delegated_task.request";
+pub const COMMAND_SUBAGENT_STOP: &str = "subagent.stop";
+pub const COMMAND_THREAD_STOP: &str = "thread.stop";
 pub const COMMAND_QUEUED_RUN_CANCEL: &str = "queued-run.cancel";
+pub const COMMAND_QUEUED_RUN_EDIT: &str = "queued-run.edit";
+pub const COMMAND_QUEUED_RUN_REORDER: &str = "queued-run.reorder";
+pub const COMMAND_QUEUED_RUN_START: &str = "queued-run.start";
+pub const COMMAND_QUEUED_MESSAGE_PROMOTE_TO_STEER: &str = "queued-message.promote-to-steer";
 pub const COMMAND_QUEUE_RESUME: &str = "queue.resume";
 pub const COMMAND_PROVIDER_SWITCH: &str = "provider.switch";
+pub const COMMAND_CHECKPOINT_ROLLBACK: &str = "checkpoint.rollback";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
@@ -183,6 +209,140 @@ pub struct RuntimeModeChange {
     pub runtime_mode: RuntimeMode,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct SnoozeThread {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub indefinite: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct AutoSettleSetting {
+    #[serde(default)]
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ReorderThread {
+    #[serde(default)]
+    pub order_key: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct SetThreadTags {
+    #[serde(default)]
+    pub tags: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateThreadMetadata {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<Option<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree_path: Option<Option<String>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct InteractionModeChange {
+    #[serde(default)]
+    pub interaction_mode: InteractionMode,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelSelectionChange {
+    #[serde(default)]
+    pub model_selection: ModelSelection,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct DetachProviderSession {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct EditQueuedRun {
+    #[serde(default)]
+    pub run_id: RunID,
+    #[serde(default)]
+    pub text: String,
+    #[serde(default)]
+    pub attachments: Vec<Attachment>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ReorderQueuedRuns {
+    #[serde(default)]
+    pub run_ids: Vec<RunID>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct StartQueuedRun {
+    #[serde(default)]
+    pub run_id: RunID,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct PromoteQueuedToSteer {
+    #[serde(default)]
+    pub run_id: RunID,
+    #[serde(default)]
+    pub target_run_id: RunID,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct RollbackCheckpoint {
+    #[serde(default)]
+    pub scope_id: CheckpointScopeID,
+    #[serde(default)]
+    pub checkpoint_id: CheckpointID,
+    #[serde(default)]
+    pub restore_files: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct MergeBackThread {
+    #[serde(default)]
+    pub target_thread_id: ThreadID,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub summary: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct StopSubagent {
+    #[serde(default)]
+    pub subagent_id: NodeID,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct StopThread {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub reason: String,
+    #[serde(default)]
+    pub force: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum CommandPayload {
     #[default]
@@ -196,6 +356,22 @@ pub enum CommandPayload {
     CancelQueuedRun(CancelQueuedRun),
     ProviderSwitch(ProviderSwitch),
     RuntimeModeChange(RuntimeModeChange),
+    SnoozeThread(SnoozeThread),
+    AutoSettleSetting(AutoSettleSetting),
+    ReorderThread(ReorderThread),
+    SetThreadTags(SetThreadTags),
+    UpdateThreadMetadata(UpdateThreadMetadata),
+    InteractionModeChange(InteractionModeChange),
+    ModelSelectionChange(ModelSelectionChange),
+    DetachProviderSession(DetachProviderSession),
+    EditQueuedRun(EditQueuedRun),
+    ReorderQueuedRuns(ReorderQueuedRuns),
+    StartQueuedRun(StartQueuedRun),
+    PromoteQueuedToSteer(PromoteQueuedToSteer),
+    RollbackCheckpoint(RollbackCheckpoint),
+    MergeBackThread(MergeBackThread),
+    StopSubagent(StopSubagent),
+    StopThread(StopThread),
     Raw(Value),
 }
 
@@ -259,6 +435,118 @@ impl CommandPayload {
     pub fn as_runtime_mode_change(&self) -> Option<&RuntimeModeChange> {
         match self {
             Self::RuntimeModeChange(v) => Some(v),
+            _ => None,
+        }
+    }
+
+    pub fn as_snooze_thread(&self) -> Option<&SnoozeThread> {
+        match self {
+            Self::SnoozeThread(v) => Some(v),
+            _ => None,
+        }
+    }
+
+    pub fn as_auto_settle_setting(&self) -> Option<&AutoSettleSetting> {
+        match self {
+            Self::AutoSettleSetting(v) => Some(v),
+            _ => None,
+        }
+    }
+
+    pub fn as_reorder_thread(&self) -> Option<&ReorderThread> {
+        match self {
+            Self::ReorderThread(v) => Some(v),
+            _ => None,
+        }
+    }
+
+    pub fn as_set_thread_tags(&self) -> Option<&SetThreadTags> {
+        match self {
+            Self::SetThreadTags(v) => Some(v),
+            _ => None,
+        }
+    }
+
+    pub fn as_update_thread_metadata(&self) -> Option<&UpdateThreadMetadata> {
+        match self {
+            Self::UpdateThreadMetadata(v) => Some(v),
+            _ => None,
+        }
+    }
+
+    pub fn as_interaction_mode_change(&self) -> Option<&InteractionModeChange> {
+        match self {
+            Self::InteractionModeChange(v) => Some(v),
+            _ => None,
+        }
+    }
+
+    pub fn as_model_selection_change(&self) -> Option<&ModelSelectionChange> {
+        match self {
+            Self::ModelSelectionChange(v) => Some(v),
+            _ => None,
+        }
+    }
+
+    pub fn as_detach_provider_session(&self) -> Option<&DetachProviderSession> {
+        match self {
+            Self::DetachProviderSession(v) => Some(v),
+            _ => None,
+        }
+    }
+
+    pub fn as_edit_queued_run(&self) -> Option<&EditQueuedRun> {
+        match self {
+            Self::EditQueuedRun(v) => Some(v),
+            _ => None,
+        }
+    }
+
+    pub fn as_reorder_queued_runs(&self) -> Option<&ReorderQueuedRuns> {
+        match self {
+            Self::ReorderQueuedRuns(v) => Some(v),
+            _ => None,
+        }
+    }
+
+    pub fn as_start_queued_run(&self) -> Option<&StartQueuedRun> {
+        match self {
+            Self::StartQueuedRun(v) => Some(v),
+            _ => None,
+        }
+    }
+
+    pub fn as_promote_queued_to_steer(&self) -> Option<&PromoteQueuedToSteer> {
+        match self {
+            Self::PromoteQueuedToSteer(v) => Some(v),
+            _ => None,
+        }
+    }
+
+    pub fn as_rollback_checkpoint(&self) -> Option<&RollbackCheckpoint> {
+        match self {
+            Self::RollbackCheckpoint(v) => Some(v),
+            _ => None,
+        }
+    }
+
+    pub fn as_merge_back_thread(&self) -> Option<&MergeBackThread> {
+        match self {
+            Self::MergeBackThread(v) => Some(v),
+            _ => None,
+        }
+    }
+
+    pub fn as_stop_subagent(&self) -> Option<&StopSubagent> {
+        match self {
+            Self::StopSubagent(v) => Some(v),
+            _ => None,
+        }
+    }
+
+    pub fn as_stop_thread(&self) -> Option<&StopThread> {
+        match self {
+            Self::StopThread(v) => Some(v),
             _ => None,
         }
     }
@@ -431,9 +719,183 @@ pub fn validate_command(command: &Command) -> Result<(), Error> {
                 ));
             }
         }
+        COMMAND_THREAD_INTERACTION_MODE_SET => {
+            let CommandPayload::InteractionModeChange(payload) = &command.payload else {
+                return Err(invalid(
+                    "thread.interaction-mode.set requires InteractionModeChange".to_string(),
+                ));
+            };
+            if !matches!(
+                payload.interaction_mode.as_str(),
+                INTERACTION_DEFAULT | INTERACTION_PLAN
+            ) {
+                return Err(invalid(
+                    "thread.interaction-mode.set requires a known interaction mode".to_string(),
+                ));
+            }
+        }
+        COMMAND_THREAD_MODEL_SELECTION_SET => {
+            let CommandPayload::ModelSelectionChange(payload) = &command.payload else {
+                return Err(invalid(
+                    "thread.model-selection.set requires ModelSelectionChange".to_string(),
+                ));
+            };
+            if payload.model_selection.instance_id.is_empty()
+                || payload.model_selection.model.trim().is_empty()
+            {
+                return Err(invalid(
+                    "thread.model-selection.set requires instanceId and model".to_string(),
+                ));
+            }
+        }
+        COMMAND_THREAD_SNOOZE => {
+            let CommandPayload::SnoozeThread(payload) = &command.payload else {
+                return Err(invalid("thread.snooze requires SnoozeThread".to_string()));
+            };
+            if !payload.indefinite && payload.until.is_none() {
+                return Err(invalid(
+                    "thread.snooze requires until timestamp or indefinite=true".to_string(),
+                ));
+            }
+        }
+        COMMAND_THREAD_AUTO_SETTLE_SET => {
+            if !matches!(command.payload, CommandPayload::AutoSettleSetting(_)) {
+                return Err(invalid(
+                    "thread.auto-settle.set requires AutoSettleSetting".to_string(),
+                ));
+            }
+        }
+        COMMAND_THREAD_PIN_REORDER | COMMAND_THREAD_ACTIVE_REORDER => {
+            let CommandPayload::ReorderThread(payload) = &command.payload else {
+                return Err(invalid("reorder command requires ReorderThread".to_string()));
+            };
+            if payload.order_key.trim().is_empty() {
+                return Err(invalid("orderKey is required".to_string()));
+            }
+        }
+        COMMAND_THREAD_TAG_SET => {
+            if !matches!(command.payload, CommandPayload::SetThreadTags(_)) {
+                return Err(invalid(
+                    "thread.tag.set requires SetThreadTags".to_string(),
+                ));
+            }
+        }
+        COMMAND_THREAD_METADATA_UPDATE => {
+            let CommandPayload::UpdateThreadMetadata(payload) = &command.payload else {
+                return Err(invalid(
+                    "thread.metadata.update requires UpdateThreadMetadata".to_string(),
+                ));
+            };
+            if payload.title.is_none()
+                && payload.branch.is_none()
+                && payload.worktree_path.is_none()
+            {
+                return Err(invalid(
+                    "thread.metadata.update requires at least one field".to_string(),
+                ));
+            }
+        }
+        COMMAND_PROVIDER_SESSION_DETACH => {
+            if !matches!(
+                command.payload,
+                CommandPayload::None | CommandPayload::DetachProviderSession(_)
+            ) {
+                return Err(invalid(
+                    "provider-session.detach requires DetachProviderSession or None".to_string(),
+                ));
+            }
+        }
+        COMMAND_QUEUED_RUN_EDIT => {
+            let CommandPayload::EditQueuedRun(payload) = &command.payload else {
+                return Err(invalid("queued-run.edit requires EditQueuedRun".to_string()));
+            };
+            if payload.run_id.is_empty() {
+                return Err(invalid("runId is required".to_string()));
+            }
+        }
+        COMMAND_QUEUED_RUN_REORDER => {
+            let CommandPayload::ReorderQueuedRuns(payload) = &command.payload else {
+                return Err(invalid(
+                    "queued-run.reorder requires ReorderQueuedRuns".to_string(),
+                ));
+            };
+            if payload.run_ids.is_empty() {
+                return Err(invalid("runIds is required".to_string()));
+            }
+        }
+        COMMAND_QUEUED_RUN_START => {
+            let CommandPayload::StartQueuedRun(payload) = &command.payload else {
+                return Err(invalid(
+                    "queued-run.start requires StartQueuedRun".to_string(),
+                ));
+            };
+            if payload.run_id.is_empty() {
+                return Err(invalid("runId is required".to_string()));
+            }
+        }
+        COMMAND_QUEUED_MESSAGE_PROMOTE_TO_STEER => {
+            let CommandPayload::PromoteQueuedToSteer(payload) = &command.payload else {
+                return Err(invalid(
+                    "queued-message.promote-to-steer requires PromoteQueuedToSteer".to_string(),
+                ));
+            };
+            if payload.run_id.is_empty() || payload.target_run_id.is_empty() {
+                return Err(invalid("runId and targetRunId are required".to_string()));
+            }
+        }
+        COMMAND_CHECKPOINT_ROLLBACK => {
+            let CommandPayload::RollbackCheckpoint(payload) = &command.payload else {
+                return Err(invalid(
+                    "checkpoint.rollback requires RollbackCheckpoint".to_string(),
+                ));
+            };
+            if payload.checkpoint_id.is_empty() {
+                return Err(invalid("checkpointId is required".to_string()));
+            }
+        }
+        COMMAND_THREAD_MERGE_BACK => {
+            let CommandPayload::MergeBackThread(payload) = &command.payload else {
+                return Err(invalid(
+                    "thread.merge_back requires MergeBackThread".to_string(),
+                ));
+            };
+            if payload.target_thread_id.is_empty()
+                || payload.target_thread_id == command.thread_id
+            {
+                return Err(invalid(
+                    "thread.merge_back requires a different targetThreadId".to_string(),
+                ));
+            }
+        }
+        COMMAND_SUBAGENT_STOP => {
+            let CommandPayload::StopSubagent(payload) = &command.payload else {
+                return Err(invalid("subagent.stop requires StopSubagent".to_string()));
+            };
+            if payload.subagent_id.is_empty() {
+                return Err(invalid("subagentId is required".to_string()));
+            }
+        }
+        COMMAND_THREAD_STOP => {
+            if !matches!(
+                command.payload,
+                CommandPayload::None | CommandPayload::StopThread(_)
+            ) {
+                return Err(invalid(
+                    "thread.stop requires StopThread or None".to_string(),
+                ));
+            }
+        }
         COMMAND_THREAD_ARCHIVE
         | COMMAND_THREAD_UNARCHIVE
         | COMMAND_THREAD_DELETE
+        | COMMAND_THREAD_SETTLE
+        | COMMAND_THREAD_AUTO_SETTLE
+        | COMMAND_THREAD_UNSETTLE
+        | COMMAND_THREAD_UNSNOOZE
+        | COMMAND_THREAD_PIN
+        | COMMAND_THREAD_UNPIN
+        | COMMAND_THREAD_VISIT
+        | COMMAND_THREAD_MARK_UNREAD
         | COMMAND_QUEUE_RESUME => {
             if command.payload != CommandPayload::None {
                 return Err(invalid(format!(
@@ -476,6 +938,8 @@ pub type EffectKind = String;
 pub const EFFECT_PROVIDER_TURN_START: &str = "provider.turn.start";
 pub const EFFECT_PROVIDER_TURN_INTERRUPT: &str = "provider.turn.interrupt";
 pub const EFFECT_PROVIDER_RUNTIME_REQUEST_RESPOND: &str = "provider.runtime-request.respond";
+pub const EFFECT_CHECKPOINT_ROLLBACK: &str = "checkpoint.rollback";
+pub const EFFECT_SUBAGENT_STOP: &str = "subagent.stop";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
@@ -521,6 +985,8 @@ pub enum EffectPayload {
     TurnStart(Box<TurnStartEffect>),
     TurnInterrupt(TurnInterruptEffect),
     RuntimeRequestRespond(RuntimeRequestRespondEffect),
+    CheckpointRollback(CheckpointRollbackRequest),
+    SubagentStop(StopSubagent),
     Unknown(Value),
 }
 
@@ -536,6 +1002,8 @@ impl EffectPayload {
             Self::TurnStart(v) => serde_json::to_value(v),
             Self::TurnInterrupt(v) => serde_json::to_value(v),
             Self::RuntimeRequestRespond(v) => serde_json::to_value(v),
+            Self::CheckpointRollback(v) => serde_json::to_value(v),
+            Self::SubagentStop(v) => serde_json::to_value(v),
             Self::Unknown(v) => Ok(v.clone()),
         }
     }
@@ -550,6 +1018,10 @@ impl EffectPayload {
             EFFECT_PROVIDER_RUNTIME_REQUEST_RESPOND => {
                 serde_json::from_value(data).map(Self::RuntimeRequestRespond)
             }
+            EFFECT_CHECKPOINT_ROLLBACK => {
+                serde_json::from_value(data).map(Self::CheckpointRollback)
+            }
+            EFFECT_SUBAGENT_STOP => serde_json::from_value(data).map(Self::SubagentStop),
             _ => Ok(Self::Unknown(data)),
         }
     }

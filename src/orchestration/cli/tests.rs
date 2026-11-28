@@ -1,9 +1,15 @@
 use std::collections::BTreeMap;
 use std::fs::{self, File};
-use std::io::{BufRead, BufReader, BufWriter, Read, Write};
+use std::io::{BufRead, BufReader};
+#[cfg(unix)]
+use std::io::{BufWriter, Read, Write};
 use std::path::PathBuf;
-use std::sync::{mpsc, Arc};
+use std::sync::Arc;
+#[cfg(unix)]
+use std::sync::mpsc;
+#[cfg(unix)]
 use std::thread;
+#[cfg(unix)]
 use std::time::{Duration, Instant};
 
 use serde::Deserialize;
@@ -519,6 +525,7 @@ fn split_queued_transcript(name: &str) -> Vec<Vec<Vec<u8>>> {
     turns
 }
 
+#[cfg(unix)]
 #[test]
 fn test_native_transport_matches_t3code_simple_fixture() {
     let cases = vec![
@@ -626,6 +633,7 @@ fn test_native_transport_matches_t3code_simple_fixture() {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn test_claude_uses_streaming_sdk_query_transport() {
     let fixture = fixture_path("simple", "claude");
@@ -693,7 +701,14 @@ fn test_native_provider_discovery_with_packaged_path() {
     let home = TempDir::new().unwrap();
     let bin_dir = home.path().join(".local").join("bin");
     fs::create_dir_all(&bin_dir).unwrap();
-    let target = bin_dir.join("codex");
+    let bin_name = "r4code-packaged-cli";
+    #[cfg(windows)]
+    let target = bin_dir.join(format!("{bin_name}.cmd"));
+    #[cfg(not(windows))]
+    let target = bin_dir.join(bin_name);
+    #[cfg(windows)]
+    fs::write(&target, "@echo off\r\nexit /b 0\r\n").unwrap();
+    #[cfg(not(windows))]
     fs::write(&target, "#!/bin/sh\nexit 0\n").unwrap();
     #[cfg(unix)]
     {
@@ -703,29 +718,26 @@ fn test_native_provider_discovery_with_packaged_path() {
         fs::set_permissions(&target, perms).unwrap();
     }
     let old_home = std::env::var("HOME").ok();
-    let old_path = std::env::var("PATH").ok();
     unsafe {
         std::env::set_var("HOME", home.path());
-        std::env::set_var("PATH", "/usr/bin:/bin");
     }
 
-    let resolved = resolve_provider_binary("codex");
+    let resolved = resolve_provider_binary(bin_name);
     let env = native_environment(&[]);
 
     unsafe {
         if let Some(h) = old_home {
             std::env::set_var("HOME", h);
-        }
-        if let Some(p) = old_path {
-            std::env::set_var("PATH", p);
+        } else {
+            std::env::remove_var("HOME");
         }
     }
 
-    let resolved = resolved.expect("resolve codex");
+    let resolved = resolved.expect("resolve packaged cli");
     assert_eq!(resolved, target.to_string_lossy());
     let path_val = env
         .iter()
-        .find(|(k, _)| k == "PATH")
+        .find(|(k, _)| k.eq_ignore_ascii_case("PATH"))
         .map(|(_, v)| v.as_str())
         .unwrap_or_default();
     assert!(
@@ -736,6 +748,7 @@ fn test_native_provider_discovery_with_packaged_path() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn test_codex_native_command_approval_round_trip() {
     run_native_approval_fixture(
@@ -746,11 +759,13 @@ fn test_codex_native_command_approval_round_trip() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn test_fx_native_denied_write_round_trip() {
     run_native_approval_fixture("tool_call_denied_write", "fx", "decline", true);
 }
 
+#[cfg(unix)]
 fn run_native_approval_fixture(
     scenario: &str,
     provider: &str,
@@ -890,6 +905,7 @@ fn run_native_approval_fixture(
     executor.close().unwrap();
 }
 
+#[cfg(unix)]
 fn wait_for_pending_request(
     o: &Orchestrator,
     thread_id: &str,
@@ -914,6 +930,7 @@ fn wait_for_pending_request(
     panic!("no pending request on {}", thread_id);
 }
 
+#[cfg(unix)]
 fn native_helper_binary(
     dir: &std::path::Path,
     fixture: &std::path::Path,
@@ -949,10 +966,12 @@ fn native_helper_binary(
     path.to_string_lossy().into_owned()
 }
 
+#[cfg(unix)]
 fn shell_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\\''"))
 }
 
+#[cfg(unix)]
 #[test]
 fn test_native_transport_helper() {
     if std::env::var("R4CODE_NATIVE_PEER").as_deref() != Ok("1") {
@@ -979,6 +998,7 @@ fn test_native_transport_helper() {
     std::process::exit(0);
 }
 
+#[cfg(unix)]
 fn run_native_peer(
     fixture: &str,
     provider: &str,
@@ -1019,6 +1039,7 @@ fn run_native_peer(
     run_recorded_native_peer(fixture, out_file)
 }
 
+#[cfg(unix)]
 fn run_recorded_native_peer(fixture: &str, out_file: File) -> Result<(), String> {
     let entries = read_transcript_entries(fixture);
     let mut writer = BufWriter::new(out_file);
@@ -1085,6 +1106,7 @@ fn run_recorded_native_peer(fixture: &str, out_file: File) -> Result<(), String>
     Ok(())
 }
 
+#[cfg(unix)]
 fn run_claude_native_peer(fixture: &str, out_file: File) -> Result<(), String> {
     let stdin = std::io::stdin();
     let mut reader = BufReader::new(stdin.lock());
@@ -1117,6 +1139,7 @@ fn run_claude_native_peer(fixture: &str, out_file: File) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(unix)]
 fn read_transcript_entries(path: &str) -> Vec<TranscriptEntry> {
     let file = File::open(path).expect("open fixture");
     let reader = BufReader::new(file);
@@ -1126,6 +1149,7 @@ fn read_transcript_entries(path: &str) -> Vec<TranscriptEntry> {
         .collect()
 }
 
+#[cfg(unix)]
 fn read_native_record<R: BufRead>(reader: &mut R) -> Result<serde_json::Map<String, Value>, String> {
     let mut line = String::new();
     let n = reader.read_line(&mut line).map_err(|e| e.to_string())?;
@@ -1138,6 +1162,7 @@ fn read_native_record<R: BufRead>(reader: &mut R) -> Result<serde_json::Map<Stri
         .ok_or_else(|| "not a JSON object".to_string())
 }
 
+#[cfg(unix)]
 fn write_native_record<W: Write>(writer: &mut W, record: &Value) -> Result<(), String> {
     let mut bytes = serde_json::to_vec(record).map_err(|e| e.to_string())?;
     bytes.push(b'\n');
@@ -1145,6 +1170,7 @@ fn write_native_record<W: Write>(writer: &mut W, record: &Value) -> Result<(), S
     writer.flush().map_err(|e| e.to_string())
 }
 
+#[cfg(unix)]
 fn assert_same_native_operation(
     expected_val: &Value,
     actual: &serde_json::Map<String, Value>,
@@ -1171,6 +1197,7 @@ fn assert_same_native_operation(
     Ok(())
 }
 
+#[cfg(unix)]
 fn native_frame_is_response(frame: &serde_json::Map<String, Value>) -> bool {
     frame.get("kind").and_then(|v| v.as_str()) == Some("response")
         || frame.get("type").and_then(|v| v.as_str()) == Some("response")
@@ -1178,6 +1205,7 @@ fn native_frame_is_response(frame: &serde_json::Map<String, Value>) -> bool {
             && frame.get("method").and_then(|v| v.as_str()) != Some("session/update"))
 }
 
+#[cfg(unix)]
 fn has_adjacent_arg(args: &[String], flag: &str, value: &str) -> bool {
     args.windows(2).any(|w| w[0] == flag && w[1] == value)
 }

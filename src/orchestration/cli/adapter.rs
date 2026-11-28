@@ -145,7 +145,7 @@ pub trait Adapter: Send + Sync {
         Ok(vec![Model {
             id: "default".to_string(),
             label: "Default".to_string(),
-            options: Vec::new(),
+            ..Default::default()
         }])
     }
 }
@@ -216,21 +216,17 @@ impl Executor {
         self.register("claude", ClaudeAdapter::default());
         self.register("claudeAgent", ClaudeAdapter::default());
         self.register("pi", PiAdapter::default());
-        self.register(
-            "agy",
-            ACPAdapter {
-                binary: "agy".to_string(),
-                args: vec![
-                    "acp".to_string(),
-                    "--sandbox".to_string(),
-                    "--disable-telemetry".to_string(),
-                ],
-                driver_kind: "agy".to_string(),
-                load_method: "session/load".to_string(),
-                mode: "plan".to_string(),
-                ..Default::default()
-            },
-        );
+        let agy_adapter = ACPAdapter {
+            binary: "agy".to_string(),
+            args: vec!["acp".to_string(), "--disable-telemetry".to_string()],
+            driver_kind: "agy".to_string(),
+            load_method: "session/load".to_string(),
+            mode: "plan".to_string(),
+            ..Default::default()
+        };
+        let agy_arc = Arc::new(agy_adapter);
+        self.register_arc("agy", Arc::clone(&agy_arc) as Arc<dyn Adapter>);
+        self.register_arc("antigravity", agy_arc as Arc<dyn Adapter>);
         self.register(
             "fx",
             ACPAdapter {

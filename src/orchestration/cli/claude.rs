@@ -22,7 +22,7 @@ use crate::orchestration::types::{
 };
 
 use super::adapter::{emit_assistant, prompt_text, Adapter, EmitFn, RunRequest};
-use super::models::{Model, ModelOption};
+use super::models::Model;
 use super::rpc::{from_slice_lenient, normalize_rpc_id, RpcClient, RpcClientOptions, RpcRequest};
 use super::tools::{emit_tool_call, RequestBroker, ToolCall};
 
@@ -637,50 +637,21 @@ impl Adapter for ClaudeAdapter {
     }
 
     fn models(&self, _ctx: &ExecutionContext, _cwd: &str) -> Result<Vec<Model>, Error> {
-        let options = vec![
-            ModelOption {
-                id: "effort".to_string(),
-                label: "Thinking".to_string(),
-                option_type: "select".to_string(),
-                values: vec![
-                    "low".to_string(),
-                    "medium".to_string(),
-                    "high".to_string(),
-                    "xhigh".to_string(),
-                    "max".to_string(),
-                ],
-                default: Some(Value::String("high".to_string())),
-            },
-            ModelOption {
-                id: "fastMode".to_string(),
-                label: "Fast mode".to_string(),
-                option_type: "boolean".to_string(),
-                values: Vec::new(),
-                default: Some(Value::Bool(false)),
-            },
-        ];
-        Ok(vec![
-            Model {
-                id: "default".to_string(),
-                label: "Default".to_string(),
-                options: options.clone(),
-            },
-            Model {
-                id: "claude-opus-5-5".to_string(),
-                label: "Claude Opus 5.5".to_string(),
-                options: options.clone(),
-            },
-            Model {
-                id: "claude-sonnet-5-5".to_string(),
-                label: "Claude Sonnet 5.5".to_string(),
-                options: options.clone(),
-            },
-            Model {
-                id: "claude-haiku-5-5".to_string(),
-                label: "Claude Haiku 5.5".to_string(),
-                options,
-            },
-        ])
+        Ok(crate::providers::catalog::claude_manifest_models()
+            .into_iter()
+            .map(|m| Model {
+                id: m.slug,
+                label: m.name,
+                options: m.options,
+                short_name: m.short_name,
+                sub_provider: m.sub_provider,
+                is_default: m.is_default,
+                is_legacy: m.is_legacy,
+                context_window: m.capabilities.context_window,
+                max_output_tokens: m.capabilities.max_output_tokens,
+                supports_images: Some(m.capabilities.supports_images),
+            })
+            .collect())
     }
 }
 

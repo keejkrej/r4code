@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex, RwLock};
+use std::time::Duration;
 
 use chrono::Utc;
 use serde::Deserialize;
@@ -479,7 +480,7 @@ impl Adapter for ACPAdapter {
         }
     }
 
-    fn models(&self, ctx: &ExecutionContext, cwd: &str) -> Result<Vec<Model>, Error> {
+    fn models(&self, _ctx: &ExecutionContext, cwd: &str) -> Result<Vec<Model>, Error> {
         if self.binary.is_empty() {
             return Err(Error::provider("ACP binary is required"));
         }
@@ -488,98 +489,8 @@ impl Adapter for ACPAdapter {
         } else {
             self.args.clone()
         };
-        let client = RpcClient::start(RpcClientOptions {
-            binary: self.binary.clone(),
-            args,
-            dir: cwd.to_string(),
-            ..Default::default()
-        })?;
-        let res = (|| {
-            client.call_unit(
-                ctx,
-                "initialize",
-                json!({
-                    "protocolVersion": 2,
-                    "clientCapabilities": {
-                        "fs": {"readTextFile": false, "writeTextFile": false},
-                        "terminal": false
-                    },
-                    "clientInfo": {"name": "g0code", "version": "0.1.0"}
-                }),
-            )?;
-            let response: ACPSessionNewResponse = client.call(
-                ctx,
-                "session/new",
-                json!({"cwd": cwd, "mcpServers": []}),
-            )?;
-            if !response.session_id.is_empty() {
-                let _ = client.call_unit(
-                    &ExecutionContext::background(),
-                    "session/close",
-                    json!({"sessionId": response.session_id}),
-                );
-            }
-            let mut current = response.models.current_model_id.clone();
-            let config_by_id: HashMap<String, ACPConfigOption> = response
-                .config_options
-                .iter()
-                .map(|o| (o.id.clone(), o.clone()))
-                .collect();
-            if current.is_empty() {
-                if let Some(m) = config_by_id.get("model") {
-                    current = m
-                        .current_value
-                        .as_str()
-                        .unwrap_or_default()
-                        .to_string();
-                }
-            }
-            if current.is_empty() && !response.models.available_models.is_empty() {
-                current = response.models.available_models[0].model_id.clone();
-            }
-            if current.is_empty() {
-                current = "default".to_string();
-            }
-            let make_model = |id: String, label: String| -> Model {
-                let mut model = Model {
-                    id,
-                    label,
-                    options: Vec::new(),
-                };
-                for option in &response.config_options {
-                    if option.category == "mode" || option.id == "model" {
-                        continue;
-                    }
-                    if option.options.is_empty() {
-                        continue;
-                    }
-                    let values: Vec<String> =
-                        option.options.iter().map(|c| c.value.clone()).collect();
-                    model.options.push(ModelOption {
-                        id: option.id.clone(),
-                        label: option.category.clone(),
-                        option_type: option.option_type.clone(),
-                        values,
-                        default: if option.current_value.is_null() {
-                            None
-                        } else {
-                            Some(option.current_value.clone())
-                        },
-                    });
-                }
-                model
-            };
-            if response.models.available_models.is_empty() {
-                return Ok(vec![make_model(current.clone(), current)]);
-            }
-            let mut models = Vec::with_capacity(response.models.available_models.len());
-            for native in response.models.available_models {
-                models.push(make_model(native.model_id, native.name));
-            }
-            Ok(models)
-        })();
-        client.close();
-        res
+        let probe = probe_acp_live(&self.binary, &args, cwd, Duration::from_secs(15))?;
+        Ok(probe.models)
     }
 
     fn run(
@@ -760,12 +671,215 @@ impl Adapter for ACPAdapter {
     }
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct AcpLiveProbe {
+    pub models: Vec<Model>,
+    pub server_version: Option<String>,
+}
+
+/// Live ACP JSON-RPC probe (`initialize` + `session/new` + `session/close`) with bounded timeout.
+pub fn probe_acp_live(
+    binary: &str,
+    args: &[String],
+    cwd: &str,
+    timeout: Duration,
+) -> Result<AcpLiveProbe, Error> {
+    if binary.is_empty() {
+        return Err(Error::provider("ACP binary is required"));
+    }
+    let client = RpcClient::start(RpcClientOptions {
+        binary: binary.to_string(),
+        args: args.to_vec(),
+        dir: cwd.to_string(),
+        ..Default::default()
+    })?;
+    let ctx = ExecutionContext::new();
+    let res = (|| -> Result<AcpLiveProbe, Error> {
+        let init_val: Value = client.call_timeout(
+            &ctx,
+            "initialize",
+            json!({
+                "protocolVersion": 2,
+                "clientCapabilities": {
+                    "fs": {"readTextFile": false, "writeTextFile": false},
+                    "terminal": false
+                },
+                "clientInfo": {"name": "t3-code", "title": "T3 Code", "version": "0.1.7"}
+            }),
+            timeout,
+        )?;
+        let server_version = init_val
+            .pointer("/agentInfo/version")
+            .or_else(|| init_val.pointer("/serverInfo/version"))
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+
+        let has_oauth_personal = init_val
+            .get("authMethods")
+            .and_then(|v| v.as_array())
+            .is_some_and(|arr| {
+                arr.iter()
+                    .any(|m| m.get("id").and_then(|v| v.as_str()) == Some("oauth-personal"))
+            });
+        if has_oauth_personal {
+            let _ = client.call_unit_timeout(
+                &ctx,
+                "authenticate",
+                json!({"methodId": "oauth-personal"}),
+                Duration::from_secs(5),
+            );
+        }
+
+        let response: ACPSessionNewResponse = client.call_timeout(
+            &ctx,
+            "session/new",
+            json!({"cwd": cwd, "mcpServers": []}),
+            timeout,
+        )?;
+        if !response.session_id.is_empty() {
+            let _ = client.call_unit_timeout(
+                &ExecutionContext::background(),
+                "session/close",
+                json!({"sessionId": response.session_id}),
+                Duration::from_secs(2),
+            );
+        }
+
+        let config_by_id: HashMap<String, ACPConfigOption> = response
+            .config_options
+            .iter()
+            .map(|o| (o.id.clone(), o.clone()))
+            .collect();
+
+        let mut current = response.models.current_model_id.clone();
+        if current.is_empty() {
+            if let Some(m) = config_by_id.get("model") {
+                current = m
+                    .current_value
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string();
+            }
+        }
+
+        // Collect available models from either `configOptions[id=model]` or `models.availableModels`.
+        let mut raw_models: Vec<(String, String)> = Vec::new();
+        if let Some(model_cfg) = config_by_id.get("model") {
+            for choice in flatten_acp_choices(&model_cfg.options) {
+                if !choice.value.trim().is_empty() {
+                    let name = if choice.name.trim().is_empty() {
+                        choice.value.clone()
+                    } else {
+                        choice.name.clone()
+                    };
+                    raw_models.push((choice.value, name));
+                }
+            }
+        }
+        if raw_models.is_empty() {
+            for native in response.models.available_models {
+                if !native.model_id.trim().is_empty() {
+                    let name = if native.name.trim().is_empty() {
+                        native.model_id.clone()
+                    } else {
+                        native.name
+                    };
+                    raw_models.push((native.model_id, name));
+                }
+            }
+        }
+        if current.is_empty() && !raw_models.is_empty() {
+            current = raw_models[0].0.clone();
+        }
+        if raw_models.is_empty() && !current.is_empty() {
+            raw_models.push((current.clone(), current.clone()));
+        }
+
+        // Extract shared config options (e.g. `thought_level` / `thinking`) reported for current model.
+        let mut current_options = Vec::new();
+        for option in &response.config_options {
+            if option.category == "mode" || option.id == "model" || option.category == "model" {
+                continue;
+            }
+            let flat = flatten_acp_choices(&option.options);
+            if flat.is_empty() {
+                continue;
+            }
+            let values: Vec<String> = flat.into_iter().map(|c| c.value).collect();
+            let opt_label = if !option.name.trim().is_empty() {
+                option.name.clone()
+            } else if !option.category.trim().is_empty() {
+                option.category.clone()
+            } else {
+                option.id.clone()
+            };
+            current_options.push(ModelOption {
+                id: option.id.clone(),
+                label: opt_label,
+                option_type: if option.option_type.is_empty() {
+                    "select".to_string()
+                } else {
+                    option.option_type.clone()
+                },
+                values,
+                default: if option.current_value.is_null() {
+                    None
+                } else {
+                    Some(option.current_value.clone())
+                },
+            });
+        }
+
+        let mut models = Vec::with_capacity(raw_models.len());
+        let mut seen = std::collections::HashSet::new();
+        for (id, label) in raw_models {
+            if !seen.insert(id.clone()) {
+                continue;
+            }
+            let is_default = !current.is_empty() && id == current;
+            models.push(Model {
+                id,
+                label,
+                options: current_options.clone(),
+                is_default,
+                ..Default::default()
+            });
+        }
+        Ok(AcpLiveProbe {
+            models,
+            server_version,
+        })
+    })();
+    client.close();
+    res
+}
+
+fn flatten_acp_choices(raw: &[Value]) -> Vec<ACPConfigChoice> {
+    let mut out = Vec::new();
+    for entry in raw {
+        if let Some(sub) = entry.get("options").and_then(|v| v.as_array()) {
+            for item in sub {
+                if let Ok(choice) = serde_json::from_value::<ACPConfigChoice>(item.clone()) {
+                    if !choice.value.is_empty() {
+                        out.push(choice);
+                    }
+                }
+            }
+        } else if let Ok(choice) = serde_json::from_value::<ACPConfigChoice>(entry.clone()) {
+            if !choice.value.is_empty() {
+                out.push(choice);
+            }
+        }
+    }
+    out
+}
+
 #[derive(Default, Clone, Deserialize)]
 struct ACPConfigChoice {
     #[serde(default)]
     value: String,
     #[serde(default)]
-    #[allow(dead_code)]
     name: String,
 }
 
@@ -774,13 +888,15 @@ struct ACPConfigOption {
     #[serde(default)]
     id: String,
     #[serde(default)]
+    name: String,
+    #[serde(default)]
     category: String,
     #[serde(rename = "type", default)]
     option_type: String,
     #[serde(rename = "currentValue", default)]
     current_value: Value,
     #[serde(default)]
-    options: Vec<ACPConfigChoice>,
+    options: Vec<Value>,
 }
 
 #[derive(Default, Deserialize)]

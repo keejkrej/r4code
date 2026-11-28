@@ -103,7 +103,11 @@ pub fn apply(projection: &Projection, event: &Event) -> Result<Projection, Error
         | EVENT_THREAD_RUNTIME_MODE_UPDATED
         | EVENT_THREAD_INTERACTION_MODE_UPDATED
         | EVENT_THREAD_MODEL_SELECTION_UPDATED
-        | EVENT_THREAD_PROVIDER_SWITCHED => {
+        | EVENT_THREAD_PROVIDER_SWITCHED
+        | EVENT_THREAD_TAGS_UPDATED
+        | EVENT_THREAD_REORDERED
+        | EVENT_THREAD_AUTO_SETTLE_UPDATED
+        | EVENT_THREAD_STOPPED => {
             let EventPayload::Thread(thread) = &event.payload else {
                 return Err(payload_type_error(event, "Thread"));
             };

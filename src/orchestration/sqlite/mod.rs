@@ -12,6 +12,10 @@ use crate::orchestration::event::*;
 use crate::orchestration::ids::*;
 use crate::orchestration::outbox::*;
 use crate::orchestration::projection::*;
+use crate::orchestration::search::{
+    SearchStore, ThreadSearchHit, ThreadSearchQuery, build_fts5_query, make_snippet,
+    parse_search_terms,
+};
 use crate::orchestration::store::*;
 use crate::orchestration::types::*;
 
@@ -102,10 +106,67 @@ CREATE TABLE IF NOT EXISTS orchestration_effects (
   updated_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS orchestration_effects_claim ON orchestration_effects(status, lease_expires_at, created_at);
+CREATE TABLE IF NOT EXISTS orchestration_projections (
+  thread_id TEXT PRIMARY KEY,
+  sequence INTEGER NOT NULL,
+  project_id TEXT NOT NULL,
+  title TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  archived_at TEXT,
+  settled_at TEXT,
+  pinned_at TEXT,
+  deleted_at TEXT,
+  projection_json TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS orchestration_projections_project ON orchestration_projections(project_id, updated_at);
+CREATE VIRTUAL TABLE IF NOT EXISTS orchestration_search_fts USING fts5(
+  thread_id UNINDEXED,
+  message_id UNINDEXED,
+  title,
+  body,
+  tokenize='unicode61'
+);
 ";
         let guard = self.lock_conn()?;
-        guard.execute_batch(schema).map_err(sql_err)
+        guard.execute_batch(schema).map_err(sql_err)?;
+        backfill_missing_projections_conn(&guard)?;
+        Ok(())
     }
+}
+
+fn backfill_missing_projections_conn(conn: &Connection) -> Result<(), Error> {
+    let missing_ids: Vec<String> = {
+        let mut stmt = conn
+            .prepare(
+                "SELECT DISTINCT e.thread_id
+                 FROM orchestration_events e
+                 LEFT JOIN orchestration_projections p ON p.thread_id = e.thread_id
+                 WHERE p.thread_id IS NULL
+                 ORDER BY e.thread_id",
+            )
+            .map_err(sql_err)?;
+        let rows = stmt
+            .query_map([], |row| row.get::<_, String>(0))
+            .map_err(sql_err)?;
+        let mut ids = Vec::new();
+        for r in rows {
+            ids.push(r.map_err(sql_err)?);
+        }
+        ids
+    };
+
+    for tid in missing_ids {
+        let events = read_thread_events_conn(conn, &tid)?;
+        if events.is_empty() {
+            continue;
+        }
+        let mut projections = replay(&events)?;
+        if let Some(projection) = projections.remove(&tid) {
+            let seq = events.last().map(|e| e.sequence).unwrap_or(0);
+            upsert_projection_conn(conn, &tid, seq, &projection)?;
+        }
+    }
+    Ok(())
 }
 
 fn sql_err(err: rusqlite::Error) -> Error {
@@ -207,8 +268,105 @@ fn read_command_events_conn(
     Ok(result)
 }
 
+fn upsert_projection_conn(
+    conn: &Connection,
+    thread_id: &str,
+    sequence: u64,
+    projection: &Projection,
+) -> Result<(), Error> {
+    let proj_json = serde_json::to_string(projection).map_err(json_err)?;
+    let thread = &projection.thread;
+    let archived_at = thread.archived_at.map(|t| t.to_rfc3339());
+    let settled_at = thread.settled_at.map(|t| t.to_rfc3339());
+    let pinned_at = thread.pinned_at.map(|t| t.to_rfc3339());
+    let deleted_at = thread.deleted_at.map(|t| t.to_rfc3339());
+    let updated_at = projection.updated_at.to_rfc3339();
+    conn.execute(
+        "INSERT INTO orchestration_projections
+         (thread_id, sequence, project_id, title, updated_at, archived_at, settled_at, pinned_at, deleted_at, projection_json)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+         ON CONFLICT(thread_id) DO UPDATE SET
+           sequence = excluded.sequence,
+           project_id = excluded.project_id,
+           title = excluded.title,
+           updated_at = excluded.updated_at,
+           archived_at = excluded.archived_at,
+           settled_at = excluded.settled_at,
+           pinned_at = excluded.pinned_at,
+           deleted_at = excluded.deleted_at,
+           projection_json = excluded.projection_json",
+        params![
+            thread_id,
+            sequence as i64,
+            thread.project_id,
+            thread.title,
+            updated_at,
+            archived_at,
+            settled_at,
+            pinned_at,
+            deleted_at,
+            proj_json
+        ],
+    )
+    .map_err(sql_err)?;
+
+    // Keep FTS5 index in sync for this thread (title row + each message row).
+    conn.execute(
+        "DELETE FROM orchestration_search_fts WHERE thread_id = ?1",
+        params![thread_id],
+    )
+    .map_err(sql_err)?;
+    if thread.deleted_at.is_none() {
+        conn.execute(
+            "INSERT INTO orchestration_search_fts (thread_id, message_id, title, body)
+             VALUES (?1, '', ?2, '')",
+            params![thread_id, thread.title],
+        )
+        .map_err(sql_err)?;
+        for msg in &projection.messages {
+            if !msg.text.is_empty() {
+                conn.execute(
+                    "INSERT INTO orchestration_search_fts (thread_id, message_id, title, body)
+                     VALUES (?1, ?2, ?3, ?4)",
+                    params![thread_id, msg.id, thread.title, msg.text],
+                )
+                .map_err(sql_err)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn read_cached_projection_conn(
+    conn: &Connection,
+    thread_id: &str,
+) -> Result<Option<ThreadSnapshot>, Error> {
+    let row: Option<(i64, String)> = conn
+        .query_row(
+            "SELECT sequence, projection_json FROM orchestration_projections WHERE thread_id = ?1",
+            params![thread_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()
+        .map_err(sql_err)?;
+    let Some((seq, json)) = row else {
+        return Ok(None);
+    };
+    let projection: Projection = serde_json::from_str(&json).map_err(json_err)?;
+    Ok(Some(ThreadSnapshot {
+        projection,
+        snapshot_sequence: seq as u64,
+    }))
+}
+
 impl Store for SqliteStore {
     fn snapshot(&self, thread_id: &str) -> Result<ThreadSnapshot, Error> {
+        {
+            let guard = self.lock_conn()?;
+            if let Some(cached) = read_cached_projection_conn(&guard, thread_id)? {
+                return Ok(cached);
+            }
+        }
         let events = self.read(&EventFilter {
             thread_id: Some(thread_id.to_string()),
             ..Default::default()
@@ -228,6 +386,32 @@ impl Store for SqliteStore {
     }
 
     fn list(&self) -> Result<Vec<ThreadSnapshot>, Error> {
+        let cached: Vec<ThreadSnapshot> = {
+            let guard = self.lock_conn()?;
+            let mut stmt = guard
+                .prepare(
+                    "SELECT sequence, projection_json
+                     FROM orchestration_projections
+                     ORDER BY thread_id",
+                )
+                .map_err(sql_err)?;
+            let rows = stmt
+                .query_map([], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)))
+                .map_err(sql_err)?;
+            let mut list = Vec::new();
+            for r in rows {
+                let (seq, json) = r.map_err(sql_err)?;
+                let projection: Projection = serde_json::from_str(&json).map_err(json_err)?;
+                list.push(ThreadSnapshot {
+                    projection,
+                    snapshot_sequence: seq as u64,
+                });
+            }
+            list
+        };
+        if !cached.is_empty() {
+            return Ok(cached);
+        }
         let ids: Vec<ThreadID> = {
             let guard = self.lock_conn()?;
             let mut stmt = guard
@@ -359,12 +543,14 @@ impl Store for SqliteStore {
 
         let mut result_sequence = input.expected_sequence;
         let mut stored_events = Vec::with_capacity(input.events.len());
-        let mut staged_projections: HashMap<ThreadID, Projection> = HashMap::new();
+        let mut staged_projections: HashMap<ThreadID, (Projection, u64)> = HashMap::new();
 
         for event in &input.events {
             let data = serde_json::to_string(event).map_err(json_err)?;
-            let projection = if let Some(p) = staged_projections.get(&event.thread_id) {
+            let projection = if let Some((p, _)) = staged_projections.get(&event.thread_id) {
                 p.clone()
+            } else if let Some(cached) = read_cached_projection_conn(&tx, &event.thread_id)? {
+                cached.projection
             } else {
                 let previous = read_thread_events_conn(&tx, &event.thread_id)?;
                 if !previous.is_empty() {
@@ -376,7 +562,6 @@ impl Store for SqliteStore {
             };
 
             let updated_projection = apply(&projection, event)?;
-            staged_projections.insert(event.thread_id.clone(), updated_projection);
 
             let command_id: Option<CommandID> = if let Some(ref r) = input.receipt {
                 Some(r.command_id.clone())
@@ -400,6 +585,7 @@ impl Store for SqliteStore {
             .map_err(sql_err)?;
 
             let sequence = tx.last_insert_rowid() as u64;
+            staged_projections.insert(event.thread_id.clone(), (updated_projection, sequence));
             let event_roundtrip: Event = serde_json::from_str(&data).map_err(json_err)?;
             let stored = StoredEvent {
                 sequence,
@@ -415,6 +601,10 @@ impl Store for SqliteStore {
 
             stored_events.push(stored);
             result_sequence = sequence;
+        }
+
+        for (tid, (proj, seq)) in &staged_projections {
+            upsert_projection_conn(&tx, tid, *seq, proj)?;
         }
 
         let created_at = input
@@ -695,6 +885,127 @@ impl OutboxStore for SqliteStore {
     }
 }
 
+impl SearchStore for SqliteStore {
+    fn search_threads(&self, query: &ThreadSearchQuery) -> Result<Vec<ThreadSearchHit>, Error> {
+        let Some(fts_query) = build_fts5_query(&query.query) else {
+            return Ok(Vec::new());
+        };
+        let terms = parse_search_terms(&query.query);
+        let first_term = terms.first().map(|t| t.text.as_str()).unwrap_or("");
+        let limit = if query.limit == 0 { 50 } else { query.limit };
+
+        let guard = self.lock_conn()?;
+        let mut sql = String::from(
+            "SELECT f.thread_id, f.message_id, p.project_id, p.title, p.updated_at,
+                    f.body, bm25(orchestration_search_fts, 0.0, 0.0, 10.0, 1.0) AS score
+             FROM orchestration_search_fts f
+             JOIN orchestration_projections p ON p.thread_id = f.thread_id
+             WHERE orchestration_search_fts MATCH ?1
+               AND p.deleted_at IS NULL",
+        );
+        let mut args: Vec<Box<dyn ToSql>> = vec![Box::new(fts_query)];
+        if !query.include_archived {
+            sql.push_str(" AND p.archived_at IS NULL");
+        }
+        if let Some(ref pid) = query.project_id {
+            sql.push_str(" AND p.project_id = ?");
+            args.push(Box::new(pid.clone()));
+        }
+        sql.push_str(" ORDER BY score ASC, p.updated_at DESC LIMIT ?");
+        args.push(Box::new((limit * 4) as i64));
+
+        let mut stmt = guard.prepare(&sql).map_err(sql_err)?;
+        let param_refs: Vec<&dyn ToSql> = args.iter().map(|a| a.as_ref()).collect();
+        let rows = stmt
+            .query_map(param_refs.as_slice(), |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, String>(4)?,
+                    row.get::<_, String>(5)?,
+                    row.get::<_, f64>(6)?,
+                ))
+            })
+            .map_err(sql_err)?;
+
+        let mut seen_threads = std::collections::HashSet::new();
+        let mut hits = Vec::new();
+        for row in rows {
+            let (thread_id, msg_id, project_id, title, updated_at_str, body, score) =
+                row.map_err(sql_err)?;
+            if !seen_threads.insert(thread_id.clone()) {
+                continue;
+            }
+            let updated_at = parse_rfc3339(&updated_at_str)?;
+            let source_text = if body.is_empty() { &title } else { &body };
+            hits.push(ThreadSearchHit {
+                thread_id,
+                project_id,
+                title: title.clone(),
+                message_id: if msg_id.is_empty() {
+                    None
+                } else {
+                    Some(msg_id)
+                },
+                snippet: make_snippet(source_text, first_term, 140),
+                rank: (-score * 1000.0) as i64,
+                updated_at,
+            });
+            if hits.len() >= limit {
+                break;
+            }
+        }
+        Ok(hits)
+    }
+
+    fn search_in_thread(&self, thread_id: &str, query: &str) -> Result<Vec<ThreadSearchHit>, Error> {
+        let Some(fts_query) = build_fts5_query(query) else {
+            return Ok(Vec::new());
+        };
+        let terms = parse_search_terms(query);
+        let first_term = terms.first().map(|t| t.text.as_str()).unwrap_or("");
+        let guard = self.lock_conn()?;
+        let mut stmt = guard
+            .prepare(
+                "SELECT f.thread_id, f.message_id, p.project_id, p.title, p.updated_at, f.body
+                 FROM orchestration_search_fts f
+                 JOIN orchestration_projections p ON p.thread_id = f.thread_id
+                 WHERE f.thread_id = ?1
+                   AND f.message_id != ''
+                   AND orchestration_search_fts MATCH ?2",
+            )
+            .map_err(sql_err)?;
+        let rows = stmt
+            .query_map(params![thread_id, fts_query], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, String>(4)?,
+                    row.get::<_, String>(5)?,
+                ))
+            })
+            .map_err(sql_err)?;
+        let mut hits = Vec::new();
+        for (idx, row) in rows.enumerate() {
+            let (tid, msg_id, project_id, title, updated_at_str, body) = row.map_err(sql_err)?;
+            hits.push(ThreadSearchHit {
+                thread_id: tid,
+                project_id,
+                title,
+                message_id: Some(msg_id),
+                snippet: make_snippet(&body, first_term, 160),
+                rank: idx as i64,
+                updated_at: parse_rfc3339(&updated_at_str)?,
+            });
+        }
+        Ok(hits)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::{Arc, mpsc};
@@ -937,13 +1248,13 @@ mod tests {
             executor,
             "worker-long",
         );
-        worker.lease = Duration::from_millis(30);
+        worker.lease = Duration::from_millis(120);
         let worker = Arc::new(worker);
         let worker_bg = Arc::clone(&worker);
 
         let handle = thread::spawn(move || worker_bg.run_once());
         started_rx.recv().unwrap();
-        thread::sleep(Duration::from_millis(70));
+        thread::sleep(Duration::from_millis(260));
 
         let claimed = s
             .claim_effects("worker-other", 1, Duration::from_secs(60))
@@ -1010,5 +1321,95 @@ mod tests {
 
         let encoded_parent = serde_json::to_string(&parent_after.projection.subagents[0]).unwrap();
         assert!(encoded_parent.contains("app_owned"));
+    }
+
+    #[test]
+    fn test_migrate_backfills_legacy_projections_and_fts_weights_title_higher() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("legacy.sqlite");
+
+        {
+            let s = Arc::new(SqliteStore::open(&path).unwrap());
+            let o = Orchestrator::new(Arc::clone(&s) as Arc<dyn Store>);
+            o.dispatch(create_command("c-legacy", "thread-legacy"))
+                .unwrap();
+            o.dispatch(message_command("m-legacy", "thread-legacy", "msg-legacy"))
+                .unwrap();
+
+            // Simulate a pre-v2 database where orchestration_events existed before
+            // orchestration_projections and orchestration_search_fts were added.
+            let conn = s.lock_conn().unwrap();
+            conn.execute("DELETE FROM orchestration_projections", [])
+                .unwrap();
+            conn.execute("DELETE FROM orchestration_search_fts", [])
+                .unwrap();
+        }
+
+        // Reopen triggers migrate() backfill, then commit a second thread.
+        let reopened = Arc::new(SqliteStore::open(&path).unwrap());
+        let o2 = Orchestrator::new(Arc::clone(&reopened) as Arc<dyn Store>);
+        o2.dispatch(Command {
+            command_type: COMMAND_THREAD_CREATE.to_string(),
+            command_id: "c-title".to_string(),
+            thread_id: "thread-title".to_string(),
+            payload: CommandPayload::CreateThread(CreateThread {
+                project_id: "project".to_string(),
+                title: "Quantum flux capacitor".to_string(),
+                model_selection: ModelSelection {
+                    instance_id: "codex".to_string(),
+                    model: "default".to_string(),
+                    options: Default::default(),
+                },
+                ..Default::default()
+            }),
+        })
+        .unwrap();
+        o2.dispatch(Command {
+            command_type: COMMAND_THREAD_CREATE.to_string(),
+            command_id: "c-body".to_string(),
+            thread_id: "thread-body".to_string(),
+            payload: CommandPayload::CreateThread(CreateThread {
+                project_id: "project".to_string(),
+                title: "Unrelated topic".to_string(),
+                model_selection: ModelSelection {
+                    instance_id: "codex".to_string(),
+                    model: "default".to_string(),
+                    options: Default::default(),
+                },
+                ..Default::default()
+            }),
+        })
+        .unwrap();
+        o2.dispatch(Command {
+            command_type: COMMAND_MESSAGE_DISPATCH.to_string(),
+            command_id: "m-body".to_string(),
+            thread_id: "thread-body".to_string(),
+            payload: CommandPayload::DispatchMessage(DispatchMessage {
+                message_id: "msg-body".to_string(),
+                text: "Discussing quantum flux capacitor in body only".to_string(),
+                dispatch_mode: DispatchMode {
+                    mode_type: DISPATCH_DEFER_START.to_string(),
+                    ..Default::default()
+                },
+                ..Default::default()
+            }),
+        })
+        .unwrap();
+
+        // All 3 threads (including pre-v2 legacy thread) must appear in list().
+        let listed = reopened.list().unwrap();
+        assert_eq!(listed.len(), 3);
+        assert!(listed.iter().any(|t| t.projection.thread.id == "thread-legacy"));
+
+        // Title match must rank strictly ahead of body-only match under bm25(0,0,10,1).
+        let hits = reopened
+            .search_threads(&ThreadSearchQuery {
+                query: "quantum".to_string(),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(hits.len(), 2);
+        assert_eq!(hits[0].thread_id, "thread-title");
+        assert!(hits[0].rank > hits[1].rank);
     }
 }

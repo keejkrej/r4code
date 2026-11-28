@@ -1,2 +1,11 @@
+pub mod app;
+pub mod config;
 pub mod controlplane;
+pub mod daemon;
+pub mod git;
 pub mod orchestration;
+pub mod projects;
+pub mod providers;
+pub mod terminal;
+pub mod ui;
+pub mod workspace;

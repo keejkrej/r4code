@@ -8,6 +8,7 @@ use crate::orchestration::errors::*;
 use crate::orchestration::event::*;
 use crate::orchestration::ids::*;
 use crate::orchestration::projection::*;
+use crate::orchestration::pubsub::{EventBus, OrchestrationNotification, Subscription};
 use crate::orchestration::store::*;
 use crate::orchestration::types::*;
 
@@ -38,6 +39,7 @@ pub struct Orchestrator {
     pub(crate) now: ClockFn,
     pub(crate) random_id_fn: IdGeneratorFn,
     pub(crate) providers: Mutex<Option<Arc<dyn ProviderResolver>>>,
+    pub(crate) event_bus: Mutex<Option<Arc<EventBus>>>,
     locks_mu: Mutex<HashMap<ThreadID, Arc<Mutex<()>>>>,
 }
 
@@ -50,6 +52,7 @@ impl Orchestrator {
                 random_id(prefix, parts).map_err(Error::internal)
             }),
             providers: Mutex::new(None),
+            event_bus: Mutex::new(None),
             locks_mu: Mutex::new(HashMap::new()),
         }
     }
@@ -82,6 +85,48 @@ impl Orchestrator {
     pub fn set_provider_resolver(&self, resolver: Arc<dyn ProviderResolver>) {
         let mut guard = self.providers.lock().unwrap_or_else(|e| e.into_inner());
         *guard = Some(resolver);
+    }
+
+    pub fn with_event_bus(self, bus: Arc<EventBus>) -> Self {
+        self.set_event_bus(bus);
+        self
+    }
+
+    pub fn set_event_bus(&self, bus: Arc<EventBus>) {
+        let mut guard = self.event_bus.lock().unwrap_or_else(|e| e.into_inner());
+        *guard = Some(bus);
+    }
+
+    pub fn subscribe(&self) -> Option<Subscription<OrchestrationNotification>> {
+        let guard = self.event_bus.lock().unwrap_or_else(|e| e.into_inner());
+        guard.as_ref().map(|bus| bus.subscribe())
+    }
+
+    pub(crate) fn publish_committed(
+        &self,
+        thread_id: &str,
+        sequence: u64,
+        events: &[StoredEvent],
+    ) {
+        if events.is_empty() {
+            return;
+        }
+        let bus = self
+            .event_bus
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        if let Some(bus) = bus {
+            bus.publish(OrchestrationNotification::EventsCommitted {
+                thread_id: thread_id.to_string(),
+                sequence,
+                events: events.to_vec(),
+            });
+            bus.publish(OrchestrationNotification::ProjectionUpdated {
+                thread_id: thread_id.to_string(),
+                sequence,
+            });
+        }
     }
 
     pub fn store(&self) -> &Arc<dyn Store> {
@@ -213,6 +258,7 @@ impl Orchestrator {
         };
         if committed.committed {
             result.effects = plan.effects;
+            self.publish_committed(&command.thread_id, result.sequence, &result.stored_events);
         }
         Ok(result)
     }
@@ -225,13 +271,40 @@ impl Orchestrator {
             COMMAND_RUNTIME_REQUEST_RESPOND => self.plan_runtime_request_respond(plan),
             COMMAND_DELEGATED_TASK_REQUEST => self.plan_delegated_task(plan),
             COMMAND_THREAD_FORK => self.plan_thread_fork(plan),
+            COMMAND_THREAD_MERGE_BACK => self.plan_thread_merge_back(plan),
             COMMAND_QUEUED_RUN_CANCEL => self.plan_queued_run_cancel(plan),
+            COMMAND_QUEUED_RUN_EDIT => self.plan_queued_run_edit(plan),
+            COMMAND_QUEUED_RUN_REORDER => self.plan_queued_run_reorder(plan),
+            COMMAND_QUEUED_RUN_START => self.plan_queued_run_start(plan),
+            COMMAND_QUEUED_MESSAGE_PROMOTE_TO_STEER => {
+                self.plan_queued_message_promote_to_steer(plan)
+            }
             COMMAND_QUEUE_RESUME => self.plan_queue_resume(plan),
             COMMAND_PROVIDER_SWITCH => self.plan_provider_switch(plan),
+            COMMAND_PROVIDER_SESSION_DETACH => self.plan_provider_session_detach(plan),
             COMMAND_THREAD_RUNTIME_MODE_SET => self.plan_runtime_mode_change(plan),
+            COMMAND_THREAD_INTERACTION_MODE_SET => self.plan_interaction_mode_change(plan),
+            COMMAND_THREAD_MODEL_SELECTION_SET => self.plan_model_selection_change(plan),
+            COMMAND_CHECKPOINT_ROLLBACK => self.plan_checkpoint_rollback(plan),
+            COMMAND_SUBAGENT_STOP => self.plan_subagent_stop(plan),
+            COMMAND_THREAD_STOP => self.plan_thread_stop(plan),
             COMMAND_THREAD_ARCHIVE | COMMAND_THREAD_UNARCHIVE | COMMAND_THREAD_DELETE => {
                 self.plan_thread_lifecycle(plan)
             }
+            COMMAND_THREAD_SETTLE
+            | COMMAND_THREAD_AUTO_SETTLE
+            | COMMAND_THREAD_UNSETTLE
+            | COMMAND_THREAD_AUTO_SETTLE_SET
+            | COMMAND_THREAD_SNOOZE
+            | COMMAND_THREAD_UNSNOOZE
+            | COMMAND_THREAD_PIN
+            | COMMAND_THREAD_UNPIN
+            | COMMAND_THREAD_PIN_REORDER
+            | COMMAND_THREAD_ACTIVE_REORDER
+            | COMMAND_THREAD_TAG_SET
+            | COMMAND_THREAD_VISIT
+            | COMMAND_THREAD_MARK_UNREAD
+            | COMMAND_THREAD_METADATA_UPDATE => self.plan_thread_triage(plan),
             _ => Err(Error::from(ErrorKind::InvalidCommand)),
         }
     }
@@ -353,6 +426,7 @@ impl Orchestrator {
             settled_at: None,
             last_visited_at: None,
             deleted_at: None,
+            ..Default::default()
         };
         thread_defaults(&mut thread);
         let thread_id = thread.id.clone();
