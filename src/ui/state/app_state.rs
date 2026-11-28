@@ -592,32 +592,6 @@ impl UiState {
                 self.emit(UiCommand::ToggleProjectPinned { project_id });
             }
             UiAction::AddProject(path) => {
-                let name = std::path::Path::new(&path)
-                    .file_name()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or("project")
-                    .to_string();
-                let monogram = name
-                    .chars()
-                    .next()
-                    .unwrap_or('P')
-                    .to_ascii_uppercase()
-                    .to_string();
-                let id = self.alloc_id("proj");
-                self.projects.push(ProjectVm {
-                    id,
-                    name,
-                    path: path.clone(),
-                    monogram,
-                    color_hue: 220,
-                    default_branch: "main".to_string(),
-                    default_env_mode: self.composer.env_mode,
-                    pinned: false,
-                    archived: false,
-                    expanded: true,
-                    environment_id: "local".to_string(),
-                    scripts: Vec::new(),
-                });
                 self.active_dialog = None;
                 self.emit(UiCommand::AddProject { path });
             }

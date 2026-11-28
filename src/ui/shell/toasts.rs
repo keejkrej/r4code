@@ -64,9 +64,12 @@ fn toast_card(toast: &ToastVm, theme: &ResolvedTheme) -> El {
         .child(icon(glyph, 15.0).color(accent_color))
         .child(
             text(toast.message.clone())
+                .key(format!("toast-msg-{}", toast.id))
                 .font(ty.xs_medium)
                 .color(p.text)
+                .wrap_anywhere()
                 .grow(1.0)
+                .shrink()
                 .min_w(0.0),
         );
 
@@ -114,4 +117,99 @@ fn toast_card(toast: &ToastVm, theme: &ResolvedTheme) -> El {
             })
             .child(icon(&icons::X, 13.0).color(p.icon_muted)),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rune::{Env, Runtime};
+
+    use crate::ui::theme::{AppearanceMode, DiffColorScheme, ThemePreset, TypographyConfig};
+
+    #[test]
+    fn long_unbroken_path_toast_wraps_without_overlapping_dismiss_or_overflowing() {
+        let mut state = UiState::default();
+        state.toasts.push(ToastVm {
+            id: "dup-err".to_string(),
+            kind: ToastKind::Error,
+            message: "Action failed: project already exists: C:\\Users\\developer\\workspace\\r4code\\extremely\\long\\unbroken\\subdirectory\\name".to_string(),
+            action_label: None,
+        });
+        state.toasts.push(ToastVm {
+            id: "with-act".to_string(),
+            kind: ToastKind::Info,
+            message: "Action failed: C:\\Users\\developer\\workspace\\r4code\\another\\very\\long\\unbroken\\path\\for\\toast".to_string(),
+            action_label: Some("Undo".to_string()),
+        });
+
+        let mut rt = Runtime::new(
+            state,
+            |s: &UiState, _| {
+                let theme = ResolvedTheme::resolve(
+                    ThemePreset::Stock,
+                    AppearanceMode::Dark,
+                    true,
+                    DiffColorScheme::RedGreen,
+                    TypographyConfig::default(),
+                );
+                el().w_full()
+                    .h_full()
+                    .child(toasts_overlay(s, &theme).expect("toast overlay present"))
+            },
+            (1280.0, 720.0),
+            Env::new(true, 1.0),
+        );
+        rt.frame(0.0);
+
+        for (id, has_action) in [("dup-err", false), ("with-act", true)] {
+            let (card_rect, _) = rt
+                .presented(&format!("toast-{id}"))
+                .unwrap_or_else(|| panic!("missing toast-{id}"));
+            let (msg_rect, _) = rt
+                .presented(&format!("toast-msg-{id}"))
+                .unwrap_or_else(|| panic!("missing toast-msg-{id}"));
+            let (dismiss_rect, _) = rt
+                .presented(&format!("toast-dismiss-{id}"))
+                .unwrap_or_else(|| panic!("missing toast-dismiss-{id}"));
+
+            let card_right = card_rect[0] + card_rect[2];
+            let msg_right = msg_rect[0] + msg_rect[2];
+            let dismiss_left = dismiss_rect[0];
+            let dismiss_right = dismiss_rect[0] + dismiss_rect[2];
+
+            assert!(
+                card_rect[2] <= 380.5,
+                "toast-{id} exceeded max width 380: got {}",
+                card_rect[2]
+            );
+            assert!(
+                msg_rect[3] > 20.0,
+                "toast-msg-{id} should wrap to multiple lines, got height {}",
+                msg_rect[3]
+            );
+            assert!(
+                msg_right <= dismiss_left + 0.5,
+                "toast-msg-{id} ({msg_right}) overlapped dismiss button ({dismiss_left})"
+            );
+            assert!(
+                dismiss_right <= card_right + 0.5,
+                "toast-dismiss-{id} ({dismiss_right}) overflowed toast card ({card_right})"
+            );
+
+            if has_action {
+                let (action_rect, _) = rt
+                    .presented(&format!("toast-action-{id}"))
+                    .unwrap_or_else(|| panic!("missing toast-action-{id}"));
+                assert!(
+                    msg_right <= action_rect[0] + 0.5,
+                    "toast-msg-{id} ({msg_right}) overlapped action button ({})",
+                    action_rect[0]
+                );
+                assert!(
+                    action_rect[0] + action_rect[2] <= dismiss_left + 0.5,
+                    "toast-action-{id} overlapped dismiss button"
+                );
+            }
+        }
+    }
 }

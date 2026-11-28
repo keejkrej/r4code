@@ -1478,6 +1478,7 @@ pub fn build_kit(pal: &UiPalette, mode: ThemeMode, ty_cfg: TypographyConfig) -> 
     k.c.layer_02 = pal.surface_raised;
     k.c.layer_03 = pal.surface_overlay;
     k.c.bg_accent = pal.accent;
+    k.c.bg_contrast = pal.accent;
     k.c.bg_button_neutral = pal.toolbar_control;
     k.c.text_base = pal.text;
     k.c.text_strong = pal.text;
@@ -1490,6 +1491,7 @@ pub fn build_kit(pal: &UiPalette, mode: ThemeMode, ty_cfg: TypographyConfig) -> 
     k.c.icon_muted = pal.icon_muted;
     k.c.icon_faint = pal.placeholder;
     k.c.icon_accent = pal.accent;
+    k.c.icon_contrast = pal.accent_fg;
     k.c.border_base = pal.border;
     k.c.border_muted = pal.sidebar_border;
     k.c.border_strong = pal.input;
@@ -1497,6 +1499,13 @@ pub fn build_kit(pal: &UiPalette, mode: ThemeMode, ty_cfg: TypographyConfig) -> 
     k.c.border_weak = pal.border;
     k.c.hover = pal.sidebar_row_hover;
     k.c.pressed = pal.sidebar_row_active;
+    let contrast_overlay = if pal.accent_fg.luminance() <= 0.5 {
+        Color::WHITE
+    } else {
+        Color::BLACK
+    };
+    k.c.contrast_hover = contrast_overlay.alpha(0.10);
+    k.c.contrast_pressed = contrast_overlay.alpha(0.20);
     k.c.scrim = pal.dialog_scrim;
     k.c.surface_base = pal.surface;
     k.c.surface_raised = pal.surface_raised;
