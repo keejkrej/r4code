@@ -516,38 +516,76 @@ pub struct UiPalette {
     pub terminal_ansi: [Color; 16],
 }
 
-/// Exact provider brand accent color (Claude terracotta starburst, Codex/OpenAI silver-grey, etc.).
+/// Exact provider brand accent color matching `t3code`'s `ProviderInstanceIcon.tsx`
+/// and `packages/provider-*/src/client.ts` (`fill.light` / `fill.dark`).
 pub fn provider_brand_color(provider_id: &str, mode: ThemeMode) -> Color {
-    let lower = provider_id.to_ascii_lowercase();
+    let lower = provider_id.trim().to_ascii_lowercase();
     if lower.contains("claude") {
         rgb(0xd97757)
-    } else if lower.contains("codex") || lower.contains("openai") {
+    } else if lower.contains("antigravity") || lower.contains("agy") {
+        rgb(0x5b87bf)
+    } else if lower.contains("kiro") {
+        rgb(0x9046ff)
+    } else if lower.contains("muse") {
+        rgb(0x0081fb)
+    } else if lower.contains("gemini") || lower.contains("google") {
+        rgb(0x4285f4)
+    } else if lower.contains("deepseek") {
+        rgb(0x4d6bfe)
+    } else if lower.contains("cursor") {
         match mode {
-            ThemeMode::Dark => rgb(0x8e8e93),
-            ThemeMode::Light => rgb(0x52525b),
+            ThemeMode::Dark => rgb(0xedecec),
+            ThemeMode::Light => rgb(0x26251e),
         }
-    } else if lower == "pi" || lower.starts_with("pi-") || lower.starts_with("pi_") {
-        rgb(0xa78bfa)
-    } else if lower.contains("agy") {
-        rgb(0x38bdf8)
-    } else if lower == "fx" || lower.starts_with("fx-") {
-        rgb(0x34d399)
+    } else if lower.contains("opencode") {
+        match mode {
+            ThemeMode::Dark => rgb(0xf1ecec),
+            ThemeMode::Light => rgb(0x211e1e),
+        }
+    } else if lower.contains("codex")
+        || lower.contains("openai")
+        || lower == "pi"
+        || lower.starts_with("pi-")
+        || lower.starts_with("pi_")
+        || lower.contains("grok")
+        || lower == "xai"
+        || lower == "fx"
+        || lower.starts_with("fx-")
+        || lower.contains("acp")
+        || lower.contains("anthropic")
+        || lower.contains("openrouter")
+        || lower.contains("ollama")
+        || lower.contains("copilot")
+        || lower.contains("github")
+    {
+        match mode {
+            ThemeMode::Dark => rgb(0xf5f5f5),
+            ThemeMode::Light => rgb(0x0f0f0f),
+        }
     } else {
         match mode {
-            ThemeMode::Dark => rgb(0x8e8e93),
-            ThemeMode::Light => rgb(0x71717b),
+            ThemeMode::Dark => rgb(0xa1a1aa),
+            ThemeMode::Light => rgb(0x52525b),
         }
     }
 }
 
 /// High-contrast series color for Usage charts and breakdown proportion bars.
 pub fn provider_chart_color(provider_id: &str, mode: ThemeMode) -> Color {
-    let lower = provider_id.to_ascii_lowercase();
+    let lower = provider_id.trim().to_ascii_lowercase();
     if lower.contains("codex") || lower.contains("openai") {
         match mode {
             ThemeMode::Dark => rgb(0xe5e5ea),
             ThemeMode::Light => rgb(0x27272a),
         }
+    } else if lower == "pi" || lower.starts_with("pi-") || lower.starts_with("pi_") {
+        rgb(0xa78bfa)
+    } else if lower.contains("cursor") {
+        rgb(0x38bdf8)
+    } else if lower.contains("opencode") {
+        rgb(0x34d399)
+    } else if lower.contains("grok") || lower == "xai" {
+        rgb(0xfbbf24)
     } else {
         provider_brand_color(provider_id, mode)
     }

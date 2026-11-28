@@ -238,9 +238,40 @@ mod tests {
             assert_ne!(orbs.light_top.hex(), orbs.dark_bottom.hex());
         }
         assert_eq!(icons::provider_icon("claude").name, "provider-claude");
+        assert_eq!(icons::provider_icon("claudeAgent").name, "provider-claude");
         assert_eq!(icons::provider_icon("codex").name, "provider-codex");
+        assert_eq!(icons::provider_icon("openai").name, "provider-codex");
         assert_eq!(icons::provider_icon("pi").name, "provider-pi");
         assert_eq!(icons::provider_icon("agy").name, "provider-agy");
+        assert_eq!(icons::provider_icon("antigravity").name, "provider-agy");
+        assert_eq!(icons::provider_icon("cursor").name, "provider-cursor");
+        assert_eq!(icons::provider_icon("opencode").name, "provider-opencode");
+        assert_eq!(icons::provider_icon("grok").name, "provider-grok");
+        assert_eq!(icons::provider_icon("kiro").name, "provider-kiro");
+        assert_eq!(icons::provider_icon("muse").name, "provider-muse");
         assert_eq!(icons::provider_icon("fx").name, "provider-fx");
+        assert_eq!(icons::provider_icon("acp-registry").name, "provider-acp");
+        assert_eq!(icons::provider_icon("anthropic").name, "provider-anthropic");
+        assert_eq!(icons::provider_icon("openrouter").name, "provider-openrouter");
+        assert_eq!(icons::provider_icon("ollama").name, "provider-ollama");
+        assert_eq!(icons::provider_icon("copilot").name, "provider-copilot");
+        assert_eq!(icons::provider_icon("github").name, "github");
+        assert_eq!(icons::provider_icon("gemini").name, "provider-gemini");
+        assert_eq!(icons::provider_icon("deepseek").name, "provider-deepseek");
+
+        // Every custom SVG icon must have a valid resolved viewBox for Rune's rasterizer.
+        for id in [
+            "claude", "codex", "pi", "antigravity", "cursor", "opencode", "grok", "kiro",
+            "muse", "fx", "acp", "anthropic", "openrouter", "ollama", "copilot", "github",
+            "gemini", "deepseek",
+        ] {
+            let ic = icons::provider_icon(id);
+            assert!(ic.view_box().is_some(), "invalid viewBox for {id}");
+        }
+        assert!(icons::T3_WORDMARK.view_box().is_some());
+        assert!(icons::RUST_FILE.view_box().is_some());
+        assert!(icons::TS_FILE.view_box().is_some());
+        assert!(icons::TOML_FILE.view_box().is_some());
+        assert!(icons::MD_FILE.view_box().is_some());
     }
 }
